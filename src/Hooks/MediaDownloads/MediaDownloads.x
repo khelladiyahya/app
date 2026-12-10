@@ -43,10 +43,6 @@
     SetVoiceDownloadLongPressRecognizer(self, longPress);
 }
 
-// The view overrides -gestureRecognizerShouldBegin: for its own waveform pan
-// gesture, and UIKit routes that override through for *every* recognizer
-// attached to the view -- ours included. Without this passthrough the long
-// press installs cleanly and then never begins.
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer*)gestureRecognizer {
     if (gestureRecognizer == VoiceDownloadLongPressRecognizer(self)) {
         return YES;
@@ -79,6 +75,92 @@
     [sheet tfnPresentedCustomPresentFromViewController:topMostController()
                                               animated:YES
                                             completion:nil];
+}
+
+%end
+
+// MARK: - Bouton de téléchargement direct 1-clic sur les vidéos et GIFs
+
+static const void* kNFBQuickDownloadButtonKey = &kNFBQuickDownloadButtonKey;
+static const void* kNFBQuickDownloaderKey = &kNFBQuickDownloaderKey;
+
+%hook _TtC21TweetMediaAttachments14MultiMediaView
+
+- (void)layoutSubviews {
+    %orig;
+
+    UIView* selfView = (UIView*)self;
+    if (![BHTSettings boolForKey:@"download_videos"] ||
+        ![self respondsToSelector:@selector(inlineMediaInfos)]) {
+        return;
+    }
+
+    BOOL hasVideo = NO;
+    for (TFSTwitterMediaInfo* info in [self inlineMediaInfos]) {
+        TFSTwitterEntityMedia* media = info.mediaEntity;
+        if ((media.mediaType == 2 || media.mediaType == 3) &&
+            media.videoInfo.variants.count > 0) {
+            hasVideo = YES;
+            break;
+        }
+    }
+
+    UIButton* btn = objc_getAssociatedObject(self, kNFBQuickDownloadButtonKey);
+    if (!hasVideo || selfView.bounds.size.width < 80.0 || selfView.bounds.size.height < 80.0) {
+        btn.hidden = YES;
+        return;
+    }
+
+    if (!btn) {
+        btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+        btn.tintColor = UIColor.whiteColor;
+        btn.layer.cornerRadius = 17.0;
+        btn.clipsToBounds = YES;
+        UIImageSymbolConfiguration* cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:15.0
+                                                            weight:UIImageSymbolWeightSemibold];
+        [btn setImage:[UIImage systemImageNamed:@"arrow.down.to.line" withConfiguration:cfg]
+             forState:UIControlStateNormal];
+        [btn addTarget:self
+                      action:@selector(nfb_quickDownloadTapped:)
+            forControlEvents:UIControlEventTouchUpInside];
+        [selfView addSubview:btn];
+        objc_setAssociatedObject(self, kNFBQuickDownloadButtonKey, btn,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    btn.hidden = NO;
+    btn.frame = CGRectMake(selfView.bounds.size.width - 42.0, 8.0, 34.0, 34.0);
+    [selfView bringSubviewToFront:btn];
+}
+
+%new
+- (void)nfb_quickDownloadTapped:(UIButton*)sender {
+    if (![self respondsToSelector:@selector(inlineMediaInfos)]) {
+        return;
+    }
+
+    NSMutableArray* mediaEntities = [NSMutableArray new];
+    for (TFSTwitterMediaInfo* info in [self inlineMediaInfos]) {
+        TFSTwitterEntityMedia* media = info.mediaEntity;
+        if ((media.mediaType == 2 || media.mediaType == 3) &&
+            media.videoInfo.variants.count > 0) {
+            [mediaEntities addObject:media];
+        }
+    }
+
+    if (mediaEntities.count == 0) {
+        return;
+    }
+
+    DownloadInlineButton* downloader = objc_getAssociatedObject(self, kNFBQuickDownloaderKey);
+    if (!downloader) {
+        downloader = [%c(DownloadInlineButton) new];
+        objc_setAssociatedObject(self, kNFBQuickDownloaderKey, downloader,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [downloader presentDownloadOptionsForMediaEntities:mediaEntities];
 }
 
 %end
@@ -136,8 +218,6 @@
 
 // MARK: - Tweet video download
 
-// _t1_actionItemsForStatus:... is a category method on UIViewController, so the
-// hook has to land on the base class to cover every share/action sheet.
 %hook UIViewController
 - (NSArray*)_t1_actionItemsForStatus:(__unsafe_unretained id)status
                              account:(__unsafe_unretained id)account
