@@ -478,6 +478,18 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
         NFBAttachOrUpdateButtonForPlayerLayer(self, player);
     });
 }
+
+- (void)layoutSublayers {
+    %orig;
+    if (![BHTSettings boolForKey:@"download_videos"]) return;
+    AVPlayer *player = self.player;
+    if (player && self.bounds.size.width >= 80.0 && self.bounds.size.height >= 80.0) {
+        NFBQuickDownloadButton *existing = objc_getAssociatedObject(self, kNFBQuickBtnOnLayerKey);
+        if (!existing || existing.hidden || existing.nfb_player != player) {
+            NFBAttachOrUpdateButtonForPlayerLayer(self, player);
+        }
+    }
+}
 %end
 
 // MARK: - Voice messages
