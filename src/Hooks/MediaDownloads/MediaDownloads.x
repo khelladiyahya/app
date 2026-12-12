@@ -17,7 +17,7 @@
 }
 @end
 
-// MARK: - Cache des variantes MP4 haute qualité + Gestionnaire de téléchargements simultanés
+// MARK: - Cache des variantes MP4 haute qualité + Anti-doublons
 
 static NSMutableDictionary<NSString *, NSString *> *NFBVideoMP4Cache(void) {
     static NSMutableDictionary<NSString *, NSString *> *cache = nil;
@@ -123,15 +123,74 @@ static NSURL *NFBResolveBestMP4URL(NSURL *rawURL) {
     return nil;
 }
 
+static NSString *NFBMediaKeyForURL(NSURL *url) {
+    if (!url) return nil;
+    return NFBExtractVideoIDFromURLString(url.absoluteString) ?: url.absoluteString;
+}
+
+static NSString *NFBMediaKeyForPlayer(AVPlayer *player) {
+    if (player && [player.currentItem.asset isKindOfClass:[AVURLAsset class]]) {
+        NSURL *rawURL = ((AVURLAsset *)player.currentItem.asset).URL;
+        return NFBMediaKeyForURL(rawURL);
+    }
+    return nil;
+}
+
+// MARK: - Bouton flottant 1-clic (déclaration)
+
+@interface NFBQuickDownloadButton : UIButton
+@property (nonatomic, weak) AVPlayer *nfb_player;
+@property (nonatomic, copy) NSString *nfb_mediaKey;
+- (void)nfb_setDownloadedStyle:(BOOL)downloaded;
+@end
+
+@implementation NFBQuickDownloadButton
+- (void)nfb_setDownloadedStyle:(BOOL)downloaded {
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:15.0
+                                                        weight:UIImageSymbolWeightBold];
+    if (downloaded) {
+        self.backgroundColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.32 alpha:0.88];
+        self.tintColor = UIColor.whiteColor;
+        [self setImage:[UIImage systemImageNamed:@"checkmark" withConfiguration:cfg]
+              forState:UIControlStateNormal];
+    } else {
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.58];
+        self.tintColor = UIColor.whiteColor;
+        [self setImage:[UIImage systemImageNamed:@"arrow.down.to.line" withConfiguration:cfg]
+              forState:UIControlStateNormal];
+    }
+}
+@end
+
+// MARK: - Gestionnaire de téléchargements simultanés + Pilule Dynamic Island
+
+static NSString *const kNFBDownloadedHistoryDefaultsKey = @"NFBDownloadedVideoHistory_v1";
+
 @interface NFBQuickDownloadManager : NSObject <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *taskProgress;
-@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *taskURLs;
-@property (nonatomic, strong) NSMutableSet<NSString *> *activeURLs;
-@property (nonatomic, strong) UIView *progressTrack;
-@property (nonatomic, strong) UIView *progressFill;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *taskExpectedBytes;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *taskMediaKeys;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSURLSessionDownloadTask *> *activeTasks;
+@property (nonatomic, strong) NSMutableSet<NSString *> *activeKeys;
+@property (nonatomic, strong) NSMutableOrderedSet<NSString *> *downloadedHistory;
+@property (nonatomic, strong) NSHashTable<NFBQuickDownloadButton *> *trackedButtons;
+@property (nonatomic, assign) NSInteger batchTotalCount;
+@property (nonatomic, assign) NSInteger batchCompletedCount;
+@property (nonatomic, assign) NSUInteger pillGeneration;
+
+@property (nonatomic, strong) UIView *pillView;
+@property (nonatomic, strong) UIImageView *pillIconView;
+@property (nonatomic, strong) UILabel *pillLabel;
+@property (nonatomic, strong) UIView *pillBarTrack;
+@property (nonatomic, strong) UIView *pillBarFill;
+
 + (instancetype)sharedManager;
-- (void)enqueueDownloadWithURL:(NSURL *)url;
+- (BOOL)isAlreadyDownloadedKey:(NSString *)mediaKey;
+- (void)registerButton:(NFBQuickDownloadButton *)button;
+- (void)enqueueDownloadWithURL:(NSURL *)url mediaKey:(NSString *)mediaKey;
+- (void)showTransientPillMessage:(NSString *)message icon:(NSString *)symbolName color:(UIColor *)color;
 @end
 
 @implementation NFBQuickDownloadManager
@@ -152,10 +211,44 @@ static NSURL *NFBResolveBestMP4URL(NSURL *rawURL) {
         config.HTTPMaximumConnectionsPerHost = 6;
         _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
         _taskProgress = [NSMutableDictionary dictionary];
-        _taskURLs = [NSMutableDictionary dictionary];
-        _activeURLs = [NSMutableSet set];
+        _taskExpectedBytes = [NSMutableDictionary dictionary];
+        _taskMediaKeys = [NSMutableDictionary dictionary];
+        _activeTasks = [NSMutableDictionary dictionary];
+        _activeKeys = [NSMutableSet set];
+        _trackedButtons = [NSHashTable weakObjectsHashTable];
+
+        NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kNFBDownloadedHistoryDefaultsKey];
+        _downloadedHistory = saved ? [NSMutableOrderedSet orderedSetWithArray:saved] : [NSMutableOrderedSet orderedSet];
     }
     return self;
+}
+
+- (BOOL)isAlreadyDownloadedKey:(NSString *)mediaKey {
+    if (mediaKey.length == 0) return NO;
+    return [self.downloadedHistory containsObject:mediaKey];
+}
+
+- (void)markMediaKeyDownloaded:(NSString *)mediaKey {
+    if (mediaKey.length == 0) return;
+    [self.downloadedHistory removeObject:mediaKey];
+    [self.downloadedHistory addObject:mediaKey];
+    while (self.downloadedHistory.count > 500) {
+        [self.downloadedHistory removeObjectAtIndex:0];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:self.downloadedHistory.array
+                                              forKey:kNFBDownloadedHistoryDefaultsKey];
+
+    for (NFBQuickDownloadButton *btn in self.trackedButtons) {
+        if ([btn.nfb_mediaKey isEqualToString:mediaKey]) {
+            [btn nfb_setDownloadedStyle:YES];
+        }
+    }
+}
+
+- (void)registerButton:(NFBQuickDownloadButton *)button {
+    if (button) {
+        [self.trackedButtons addObject:button];
+    }
 }
 
 - (UIWindow *)activeKeyWindow {
@@ -172,114 +265,265 @@ static NSURL *NFBResolveBestMP4URL(NSURL *rawURL) {
     return nil;
 }
 
-- (void)ensureProgressBarOnMainThread {
+- (void)ensurePillOnMainThread {
     UIWindow *window = [self activeKeyWindow];
     if (!window) return;
 
     CGFloat topInset = window.safeAreaInsets.top;
-    CGFloat barY = (topInset > 20.0) ? topInset : 0.0;
-    CGFloat width = window.bounds.size.width;
+    CGFloat pillHeight = 34.0;
+    CGFloat pillWidth = MIN(255.0, window.bounds.size.width - 40.0);
+    CGFloat pillY = (topInset >= 48.0) ? (topInset - 2.0) : (MAX(topInset, 20.0) + 4.0);
+    CGFloat pillX = (window.bounds.size.width - pillWidth) * 0.5;
 
-    if (!self.progressTrack || self.progressTrack.superview != window) {
-        [self.progressTrack removeFromSuperview];
-        UIView *track = [[UIView alloc] initWithFrame:CGRectMake(0, barY, width, 3.5)];
-        track.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.25];
-        track.userInteractionEnabled = NO;
-        track.alpha = 0.0;
-        track.layer.zPosition = 99999;
+    if (!self.pillView || self.pillView.superview != window) {
+        [self.pillView removeFromSuperview];
 
-        UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 3.5)];
-        fill.backgroundColor = [UIColor colorWithRed:0.11 green:0.63 blue:0.95 alpha:1.0];
+        UIView *pill = [[UIView alloc] initWithFrame:CGRectMake(pillX, pillY, pillWidth, pillHeight)];
+        pill.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.95];
+        pill.layer.cornerRadius = pillHeight * 0.5;
+        pill.layer.borderWidth = 0.6;
+        pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        pill.layer.shadowColor = UIColor.blackColor.CGColor;
+        pill.layer.shadowOpacity = 0.35;
+        pill.layer.shadowRadius = 8.0;
+        pill.layer.shadowOffset = CGSizeMake(0, 3);
+        pill.clipsToBounds = YES;
+        pill.alpha = 0.0;
+        pill.layer.zPosition = 99999;
+        pill.userInteractionEnabled = YES;
+
+        UITapGestureRecognizer *tap =
+            [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handlePillTapped)];
+        [pill addGestureRecognizer:tap];
+
+        UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(12, 8, 16, 16)];
+        icon.contentMode = UIViewContentModeScaleAspectFit;
+        icon.tintColor = [UIColor colorWithRed:0.15 green:0.68 blue:1.0 alpha:1.0];
+        [pill addSubview:icon];
+
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(34, 4, pillWidth - 46, 22)];
+        label.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        label.textColor = UIColor.whiteColor;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = 0.8;
+        [pill addSubview:label];
+
+        UIView *track = [[UIView alloc] initWithFrame:CGRectMake(16, pillHeight - 3.5, pillWidth - 32, 2.5)];
+        track.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        track.layer.cornerRadius = 1.25;
+        track.clipsToBounds = YES;
+
+        UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 2.5)];
+        fill.backgroundColor = [UIColor colorWithRed:0.15 green:0.68 blue:1.0 alpha:1.0];
         [track addSubview:fill];
+        [pill addSubview:track];
 
-        [window addSubview:track];
-        self.progressTrack = track;
-        self.progressFill = fill;
+        [window addSubview:pill];
+        self.pillView = pill;
+        self.pillIconView = icon;
+        self.pillLabel = label;
+        self.pillBarTrack = track;
+        self.pillBarFill = fill;
     } else {
-        self.progressTrack.frame = CGRectMake(0, barY, width, 3.5);
-        [window bringSubviewToFront:self.progressTrack];
+        self.pillView.frame = CGRectMake(pillX, pillY, pillWidth, pillHeight);
+        self.pillLabel.frame = CGRectMake(34, 4, pillWidth - 46, 22);
+        self.pillBarTrack.frame = CGRectMake(16, pillHeight - 3.5, pillWidth - 32, 2.5);
+        [window bringSubviewToFront:self.pillView];
     }
 }
 
-- (void)updateProgressBarOnMainThread {
-    [self ensureProgressBarOnMainThread];
-    if (!self.progressTrack) return;
+- (void)handlePillTapped {
+    if (self.activeTasks.count == 0) return;
 
-    NSUInteger count = self.taskProgress.count;
-    if (count == 0) return;
+    NSArray<NSURLSessionDownloadTask *> *tasksToCancel = [self.activeTasks.allValues copy];
+    [self.activeTasks removeAllObjects];
+    [self.taskProgress removeAllObjects];
+    [self.taskExpectedBytes removeAllObjects];
+    [self.taskMediaKeys removeAllObjects];
+    [self.activeKeys removeAllObjects];
+    self.batchTotalCount = 0;
+    self.batchCompletedCount = 0;
 
-    double sum = 0.0;
-    for (NSNumber *val in self.taskProgress.allValues) {
-        sum += val.doubleValue;
+    for (NSURLSessionDownloadTask *task in tasksToCancel) {
+        [task cancel];
     }
-    double avg = MAX(0.05, MIN(1.0, sum / (double)count));
-    CGFloat targetWidth = self.progressTrack.bounds.size.width * avg;
 
-    self.progressFill.backgroundColor = [UIColor colorWithRed:0.11 green:0.63 blue:0.95 alpha:1.0];
+    UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+    [gen notificationOccurred:UINotificationFeedbackTypeWarning];
+
+    [self showTransientPillMessage:@"Téléchargement annulé"
+                              icon:@"xmark.circle.fill"
+                             color:[UIColor systemOrangeColor]];
+}
+
+- (void)showTransientPillMessage:(NSString *)message icon:(NSString *)symbolName color:(UIColor *)color {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.taskProgress.count > 0) return;
+        [self ensurePillOnMainThread];
+        if (!self.pillView) return;
+
+        self.pillGeneration += 1;
+        NSUInteger genID = self.pillGeneration;
+
+        UIImageSymbolConfiguration *cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
+        self.pillIconView.image = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
+        self.pillIconView.tintColor = color;
+        self.pillLabel.text = message;
+        self.pillBarFill.backgroundColor = color;
+        self.pillBarFill.frame = CGRectMake(0, 0, self.pillBarTrack.bounds.size.width, 2.5);
+
+        [UIView animateWithDuration:0.2 animations:^{
+            self.pillView.alpha = 1.0;
+        }];
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (self.pillGeneration == genID && self.taskProgress.count == 0) {
+                [UIView animateWithDuration:0.25 animations:^{
+                    self.pillView.alpha = 0.0;
+                }];
+            }
+        });
+    });
+}
+
+- (void)updatePillProgressOnMainThread {
+    [self ensurePillOnMainThread];
+    if (!self.pillView) return;
+
+    NSUInteger activeCount = self.taskProgress.count;
+    if (activeCount == 0) return;
+
+    self.pillGeneration += 1;
+
+    double activeSum = 0.0;
+    for (NSNumber *val in self.taskProgress.allValues) {
+        activeSum += val.doubleValue;
+    }
+
+    long long totalExpectedBytes = 0;
+    for (NSNumber *bytes in self.taskExpectedBytes.allValues) {
+        if (bytes.longLongValue > 0) {
+            totalExpectedBytes += bytes.longLongValue;
+        }
+    }
+
+    NSInteger total = MAX(self.batchTotalCount, (NSInteger)activeCount);
+    double overallProgress = ((double)self.batchCompletedCount + activeSum) / (double)MAX(total, 1);
+    overallProgress = MAX(0.03, MIN(0.99, overallProgress));
+    NSInteger percent = (NSInteger)llround(overallProgress * 100.0);
+
+    NSInteger currentIndex = MIN(self.batchCompletedCount + 1, total);
+    NSString *countStr = (total > 1)
+                             ? [NSString stringWithFormat:@"%ld/%ld", (long)currentIndex, (long)total]
+                             : @"1 vidéo";
+
+    NSString *sizeStr = @"";
+    if (totalExpectedBytes > 0) {
+        double mb = (double)totalExpectedBytes / (1024.0 * 1024.0);
+        sizeStr = [NSString stringWithFormat:@" • %.1f Mo", mb];
+    }
+
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
+    UIColor *accent = [UIColor colorWithRed:0.15 green:0.68 blue:1.0 alpha:1.0];
+    self.pillIconView.image = [UIImage systemImageNamed:@"arrow.down.circle.fill" withConfiguration:cfg];
+    self.pillIconView.tintColor = accent;
+    self.pillLabel.text = [NSString stringWithFormat:@"%@ • %ld%%%@", countStr, (long)percent, sizeStr];
+    self.pillBarFill.backgroundColor = accent;
+
+    CGFloat targetWidth = self.pillBarTrack.bounds.size.width * overallProgress;
     [UIView animateWithDuration:0.18 animations:^{
-        self.progressTrack.alpha = 1.0;
-        self.progressFill.frame = CGRectMake(0, 0, targetWidth, 3.5);
+        self.pillView.alpha = 1.0;
+        self.pillBarFill.frame = CGRectMake(0, 0, targetWidth, 2.5);
     }];
 }
 
 - (void)finishTaskID:(NSNumber *)taskID success:(BOOL)success {
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSString *urlKey = self.taskURLs[taskID];
-        if (urlKey) {
-            [self.activeURLs removeObject:urlKey];
-            [self.taskURLs removeObjectForKey:taskID];
+        if (!self.taskProgress[taskID]) {
+            return; // Déjà annulé
+        }
+
+        NSString *mediaKey = self.taskMediaKeys[taskID];
+        if (mediaKey) {
+            [self.activeKeys removeObject:mediaKey];
+            [self.taskMediaKeys removeObjectForKey:taskID];
+            if (success) {
+                [self markMediaKeyDownloaded:mediaKey];
+            }
         }
         [self.taskProgress removeObjectForKey:taskID];
+        [self.taskExpectedBytes removeObjectForKey:taskID];
+        [self.activeTasks removeObjectForKey:taskID];
 
         if (success) {
+            self.batchCompletedCount += 1;
             UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
             [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
         }
 
         if (self.taskProgress.count > 0) {
-            [self updateProgressBarOnMainThread];
-        } else if (self.progressTrack) {
-            UIColor *endColor = success ? [UIColor systemGreenColor] : [UIColor systemRedColor];
-            [UIView animateWithDuration:0.2 animations:^{
-                self.progressFill.backgroundColor = endColor;
-                self.progressFill.frame = CGRectMake(0, 0, self.progressTrack.bounds.size.width, 3.5);
-            } completion:^(BOOL finished) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    if (self.taskProgress.count == 0) {
-                        [UIView animateWithDuration:0.25 animations:^{
-                            self.progressTrack.alpha = 0.0;
-                        } completion:^(BOOL done) {
-                            if (self.taskProgress.count == 0) {
-                                self.progressFill.frame = CGRectMake(0, 0, 0, 3.5);
-                            }
-                        }];
-                    }
-                });
-            }];
+            [self updatePillProgressOnMainThread];
+        } else {
+            NSInteger savedCount = self.batchCompletedCount;
+            self.batchTotalCount = 0;
+            self.batchCompletedCount = 0;
+
+            if (success || savedCount > 0) {
+                NSString *doneMsg = (savedCount > 1)
+                                        ? [NSString stringWithFormat:@"%ld vidéos enregistrées", (long)savedCount]
+                                        : @"Enregistré dans Photos";
+                [self showTransientPillMessage:doneMsg
+                                          icon:@"checkmark.circle.fill"
+                                         color:[UIColor systemGreenColor]];
+            } else {
+                [self showTransientPillMessage:@"Échec du téléchargement"
+                                          icon:@"exclamationmark.circle.fill"
+                                         color:[UIColor systemRedColor]];
+            }
         }
     });
 }
 
-- (void)enqueueDownloadWithURL:(NSURL *)url {
+- (void)enqueueDownloadWithURL:(NSURL *)url mediaKey:(NSString *)mediaKey {
     if (!url) return;
-    NSString *urlKey = url.absoluteString;
+    NSString *key = mediaKey.length > 0 ? mediaKey : url.absoluteString;
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([self.activeURLs containsObject:urlKey]) {
+        if ([self isAlreadyDownloadedKey:key]) {
+            UIImpactFeedbackGenerator *impact =
+                [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft];
+            [impact impactOccurred];
+            [self showTransientPillMessage:@"Déjà dans Photos"
+                                      icon:@"checkmark.circle.fill"
+                                     color:[UIColor systemGreenColor]];
             return;
         }
-        [self.activeURLs addObject:urlKey];
+
+        if ([self.activeKeys containsObject:key]) {
+            return;
+        }
+        [self.activeKeys addObject:key];
 
         UIImpactFeedbackGenerator *impact =
             [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         [impact impactOccurred];
 
+        if (self.taskProgress.count == 0) {
+            self.batchTotalCount = 0;
+            self.batchCompletedCount = 0;
+        }
+        self.batchTotalCount += 1;
+
         NSURLSessionDownloadTask *task = [self.session downloadTaskWithURL:url];
         NSNumber *taskID = @(task.taskIdentifier);
-        self.taskProgress[taskID] = @(0.05);
-        self.taskURLs[taskID] = urlKey;
-        [self updateProgressBarOnMainThread];
+        self.taskProgress[taskID] = @(0.03);
+        self.taskMediaKeys[taskID] = key;
+        self.activeTasks[taskID] = task;
+        [self updatePillProgressOnMainThread];
         [task resume];
     });
 }
@@ -296,8 +540,11 @@ static NSURL *NFBResolveBestMP4URL(NSURL *rawURL) {
     NSNumber *taskID = @(downloadTask.taskIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.taskProgress[taskID]) {
-            self.taskProgress[taskID] = @(MAX(0.05, MIN(0.98, progress)));
-            [self updateProgressBarOnMainThread];
+            self.taskProgress[taskID] = @(MAX(0.03, MIN(0.98, progress)));
+            if (totalBytesExpectedToWrite > 0) {
+                self.taskExpectedBytes[taskID] = @(totalBytesExpectedToWrite);
+            }
+            [self updatePillProgressOnMainThread];
         }
     });
 }
@@ -328,20 +575,16 @@ static NSURL *NFBResolveBestMP4URL(NSURL *rawURL) {
                     task:(NSURLSessionTask *)task
     didCompleteWithError:(NSError *)error {
     if (error) {
+        if (error.code == NSURLErrorCancelled) {
+            return;
+        }
         [self finishTaskID:@(task.taskIdentifier) success:NO];
     }
 }
 
 @end
 
-// MARK: - Bouton flottant 1-clic (Feed + Reels)
-
-@interface NFBQuickDownloadButton : UIButton
-@property (nonatomic, weak) AVPlayer *nfb_player;
-@end
-
-@implementation NFBQuickDownloadButton
-@end
+// MARK: - Emplacement fixe du bouton 1-clic (Feed + Reels, tous formats 9:16 / 16:9 / carré)
 
 static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
 static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
@@ -357,53 +600,84 @@ static UIView *NFBFindHostViewForLayer(CALayer *layer) {
     return nil;
 }
 
-static UIView *NFBFindInteractiveTargetView(UIView *hostView, BOOL *isFullscreenOut) {
+static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
     if (!hostView) return nil;
-    CGFloat screenHeight = UIScreen.mainScreen.bounds.size.height;
-    BOOL isFullscreen = (hostView.bounds.size.height >= screenHeight * 0.70);
-    if (isFullscreenOut) *isFullscreenOut = isFullscreen;
+    CGSize screenSize = UIScreen.mainScreen.bounds.size;
 
-    if (isFullscreen) {
-        UIView *cur = hostView;
-        while (cur) {
-            if ([cur isKindOfClass:[UICollectionViewCell class]]) {
+    // 1. Détection Plein écran / Reels (même si la vidéo est 16:9 centrée au milieu de l'écran)
+    UIView *cur = hostView;
+    UIView *fullscreenScrollParent = nil;
+    while (cur) {
+        if ([cur isKindOfClass:[UICollectionViewCell class]]) {
+            if (cur.bounds.size.height >= screenSize.height * 0.72) {
+                if (isFullscreenOut) *isFullscreenOut = YES;
                 return ((UICollectionViewCell *)cur).contentView;
             }
-            if ([cur isKindOfClass:[UITableViewCell class]]) {
+            break;
+        }
+        if ([cur isKindOfClass:[UITableViewCell class]]) {
+            if (cur.bounds.size.height >= screenSize.height * 0.72) {
+                if (isFullscreenOut) *isFullscreenOut = YES;
                 return ((UITableViewCell *)cur).contentView;
             }
-            cur = cur.superview;
+            break;
         }
-        return hostView.superview ?: hostView;
-    } else {
-        UIView *target = hostView;
-        UIView *cur = hostView.superview;
-        while (cur &&
-               ![cur isKindOfClass:[UITableViewCell class]] &&
-               ![cur isKindOfClass:[UICollectionViewCell class]]) {
-            if (fabs(cur.bounds.size.height - hostView.bounds.size.height) <= 24.0 &&
-                fabs(cur.bounds.size.width - hostView.bounds.size.width) <= 24.0) {
-                target = cur;
-            } else if (target.userInteractionEnabled) {
-                break;
-            }
-            cur = cur.superview;
+        if ([cur isKindOfClass:[UIScrollView class]] &&
+            ![cur isKindOfClass:[UITableView class]] &&
+            ![cur isKindOfClass:[UICollectionView class]] &&
+            cur.bounds.size.height >= screenSize.height * 0.72) {
+            fullscreenScrollParent = cur.superview ?: cur;
         }
-        return target;
+        cur = cur.superview;
     }
+
+    if (fullscreenScrollParent) {
+        if (isFullscreenOut) *isFullscreenOut = YES;
+        return fullscreenScrollParent;
+    }
+
+    // 2. Mode Feed : on s'ancre sur le cadre visible (clipsToBounds) pour éviter tout débordement
+    if (isFullscreenOut) *isFullscreenOut = NO;
+    UIView *bestClipped = nil;
+    UIView *fallbackTarget = hostView;
+    cur = hostView;
+
+    while (cur &&
+           ![cur isKindOfClass:[UITableViewCell class]] &&
+           ![cur isKindOfClass:[UICollectionViewCell class]]) {
+        CGSize sz = cur.bounds.size;
+        if (sz.width >= 80.0 && sz.height >= 80.0 &&
+            sz.width <= screenSize.width + 2.0 &&
+            sz.height < screenSize.height * 0.72) {
+            if (cur.clipsToBounds || cur.layer.masksToBounds) {
+                bestClipped = cur;
+            }
+            if (fabs(sz.height - hostView.bounds.size.height) <= 32.0 &&
+                fabs(sz.width - hostView.bounds.size.width) <= 32.0) {
+                fallbackTarget = cur;
+            }
+        }
+        cur = cur.superview;
+    }
+
+    return bestClipped ?: fallbackTarget;
 }
 
 static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender) {
     AVPlayer *player = sender.nfb_player;
     NSURL *targetURL = nil;
+    NSString *mediaKey = sender.nfb_mediaKey;
 
     if (player && [player.currentItem.asset isKindOfClass:[AVURLAsset class]]) {
         NSURL *rawURL = ((AVURLAsset *)player.currentItem.asset).URL;
         targetURL = NFBResolveBestMP4URL(rawURL);
+        if (mediaKey.length == 0) {
+            mediaKey = NFBMediaKeyForURL(rawURL);
+        }
     }
 
     if (targetURL) {
-        [[NFBQuickDownloadManager sharedManager] enqueueDownloadWithURL:targetURL];
+        [[NFBQuickDownloadManager sharedManager] enqueueDownloadWithURL:targetURL mediaKey:mediaKey];
     } else {
         UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
         [gen notificationOccurred:UINotificationFeedbackTypeError];
@@ -434,24 +708,16 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
     }
 
     BOOL isFullscreen = NO;
-    UIView *targetView = NFBFindInteractiveTargetView(hostView, &isFullscreen);
+    UIView *targetView = NFBFindFixedTargetView(hostView, &isFullscreen);
     if (!targetView || !targetView.window) return;
 
     NFBQuickDownloadButton *btn = objc_getAssociatedObject(targetView, kNFBQuickBtnOnViewKey);
     if (!btn) {
         btn = [NFBQuickDownloadButton buttonWithType:UIButtonTypeSystem];
         btn.translatesAutoresizingMaskIntoConstraints = NO;
-        btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
-        btn.tintColor = UIColor.whiteColor;
         btn.layer.cornerRadius = 18.0;
         btn.clipsToBounds = YES;
         btn.layer.zPosition = 9999;
-
-        UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:15.0
-                                                            weight:UIImageSymbolWeightBold];
-        [btn setImage:[UIImage systemImageNamed:@"arrow.down.to.line" withConfiguration:cfg]
-             forState:UIControlStateNormal];
 
         [btn addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
             NFBHandleQuickDownloadTap((NFBQuickDownloadButton *)action.sender);
@@ -462,6 +728,9 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
         NSLayoutYAxisAnchor *topAnchor = isFullscreen
                                              ? targetView.safeAreaLayoutGuide.topAnchor
                                              : targetView.topAnchor;
+        NSLayoutXAxisAnchor *trailingAnchor = isFullscreen
+                                                  ? targetView.safeAreaLayoutGuide.trailingAnchor
+                                                  : targetView.trailingAnchor;
         CGFloat topConstant = isFullscreen ? 58.0 : 10.0;
         CGFloat trailingConstant = isFullscreen ? -14.0 : -10.0;
 
@@ -469,13 +738,19 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
             [btn.widthAnchor constraintEqualToConstant:36.0],
             [btn.heightAnchor constraintEqualToConstant:36.0],
             [btn.topAnchor constraintEqualToAnchor:topAnchor constant:topConstant],
-            [btn.trailingAnchor constraintEqualToAnchor:targetView.trailingAnchor constant:trailingConstant]
+            [btn.trailingAnchor constraintEqualToAnchor:trailingAnchor constant:trailingConstant]
         ]];
 
         objc_setAssociatedObject(targetView, kNFBQuickBtnOnViewKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [[NFBQuickDownloadManager sharedManager] registerButton:btn];
     }
 
     btn.nfb_player = player;
+    NSString *mediaKey = NFBMediaKeyForPlayer(player);
+    btn.nfb_mediaKey = mediaKey;
+    BOOL alreadySaved = [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
+    [btn nfb_setDownloadedStyle:alreadySaved];
+
     btn.hidden = NO;
     if (btn.superview == targetView) {
         [targetView bringSubviewToFront:btn];
