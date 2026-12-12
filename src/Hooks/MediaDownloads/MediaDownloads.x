@@ -2,6 +2,21 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Photos/Photos.h>
 
+// MARK: - Conteneur faible sécurisé (évite les crashs mémoire au recyclage des cellules)
+
+@interface NFBWeakBox : NSObject
+@property (nonatomic, weak) id value;
++ (instancetype)boxWithValue:(id)value;
+@end
+
+@implementation NFBWeakBox
++ (instancetype)boxWithValue:(id)value {
+    NFBWeakBox *box = [self new];
+    box.value = value;
+    return box;
+}
+@end
+
 // MARK: - Cache des variantes MP4 haute qualité + Gestionnaire de téléchargements simultanés
 
 static NSMutableDictionary<NSString *, NSString *> *NFBVideoMP4Cache(void) {
@@ -28,7 +43,7 @@ static NSString *NFBExtractVideoIDFromURLString(NSString *urlString) {
     static NSRegularExpression *regex = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        regex = [NSRegularExpression regularExpressionWithPattern:@"([0-9]{15,22})"
+        regex = [NSRegularExpression regularExpressionWithPattern:@"([0-9]{10,22})"
                                                           options:0
                                                             error:nil];
     });
@@ -395,21 +410,32 @@ static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender) {
     }
 }
 
+static NFBQuickDownloadButton *NFBGetButtonForLayer(AVPlayerLayer *playerLayer) {
+    NFBWeakBox *box = objc_getAssociatedObject(playerLayer, kNFBQuickBtnOnLayerKey);
+    if ([box isKindOfClass:[NFBWeakBox class]] && [box.value isKindOfClass:[NFBQuickDownloadButton class]]) {
+        return (NFBQuickDownloadButton *)box.value;
+    }
+    return nil;
+}
+
 static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AVPlayer *player) {
+    if (!playerLayer) return;
+
     if (!player) {
-        NFBQuickDownloadButton *oldBtn = objc_getAssociatedObject(playerLayer, kNFBQuickBtnOnLayerKey);
+        NFBQuickDownloadButton *oldBtn = NFBGetButtonForLayer(playerLayer);
         if (oldBtn) oldBtn.hidden = YES;
         return;
     }
 
     UIView *hostView = NFBFindHostViewForLayer(playerLayer);
-    if (!hostView || hostView.bounds.size.width < 80.0 || hostView.bounds.size.height < 80.0) {
+    if (!hostView || !hostView.window ||
+        hostView.bounds.size.width < 80.0 || hostView.bounds.size.height < 80.0) {
         return;
     }
 
     BOOL isFullscreen = NO;
     UIView *targetView = NFBFindInteractiveTargetView(hostView, &isFullscreen);
-    if (!targetView) return;
+    if (!targetView || !targetView.window) return;
 
     NFBQuickDownloadButton *btn = objc_getAssociatedObject(targetView, kNFBQuickBtnOnViewKey);
     if (!btn) {
@@ -451,13 +477,12 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
 
     btn.nfb_player = player;
     btn.hidden = NO;
-    [targetView bringSubviewToFront:btn];
-    objc_setAssociatedObject(playerLayer, kNFBQuickBtnOnLayerKey, btn, OBJC_ASSOCIATION_ASSIGN);
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
+    if (btn.superview == targetView) {
         [targetView bringSubviewToFront:btn];
-    });
+    }
+    objc_setAssociatedObject(playerLayer, kNFBQuickBtnOnLayerKey,
+                             [NFBWeakBox boxWithValue:btn],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 %hook TFSTwitterEntityMedia
@@ -474,8 +499,13 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
 - (void)setPlayer:(AVPlayer *)player {
     %orig;
     if (![BHTSettings boolForKey:@"download_videos"]) return;
+    __weak AVPlayerLayer *weakLayer = self;
+    __weak AVPlayer *weakPlayer = player;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NFBAttachOrUpdateButtonForPlayerLayer(self, player);
+        AVPlayerLayer *strongLayer = weakLayer;
+        if (strongLayer) {
+            NFBAttachOrUpdateButtonForPlayerLayer(strongLayer, weakPlayer);
+        }
     });
 }
 
@@ -483,11 +513,17 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
     %orig;
     if (![BHTSettings boolForKey:@"download_videos"]) return;
     AVPlayer *player = self.player;
-    if (player && self.bounds.size.width >= 80.0 && self.bounds.size.height >= 80.0) {
-        NFBQuickDownloadButton *existing = objc_getAssociatedObject(self, kNFBQuickBtnOnLayerKey);
-        if (!existing || existing.hidden || existing.nfb_player != player) {
-            NFBAttachOrUpdateButtonForPlayerLayer(self, player);
-        }
+    if (!player || self.bounds.size.width < 80.0 || self.bounds.size.height < 80.0) return;
+
+    NFBQuickDownloadButton *existing = NFBGetButtonForLayer(self);
+    if (!existing || existing.hidden || existing.nfb_player != player) {
+        __weak AVPlayerLayer *weakLayer = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AVPlayerLayer *strongLayer = weakLayer;
+            if (strongLayer && strongLayer.player) {
+                NFBAttachOrUpdateButtonForPlayerLayer(strongLayer, strongLayer.player);
+            }
+        });
     }
 }
 %end
