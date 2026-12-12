@@ -15,7 +15,7 @@ on:
         type: string
       decrypted_ipa_url:
         description: "Direct URL of the decrypted X ipa (required for sideloaded/trollstore)"
-        default: ""
+        default: "https://github.com/khelladiyahya/app/releases/download/ipa-base/com.atebits.Tweetie2-12.51-Decrypted.ipa"
         required: true
         type: string
       resource_pack_url:
@@ -83,13 +83,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - deploy_format: rootfull
-            ipa: false
-          - deploy_format: rootless
-            ipa: false
           - deploy_format: sideloaded
-            ipa: true
-          - deploy_format: trollstore
             ipa: true
 
     steps:
