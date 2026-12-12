@@ -444,7 +444,7 @@ static NSString *const kNFBDownloadedHistoryDefaultsKey = @"NFBDownloadedVideoHi
 - (void)finishTaskID:(NSNumber *)taskID success:(BOOL)success {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.taskProgress[taskID]) {
-            return; // Déjà annulé
+            return;
         }
 
         NSString *mediaKey = self.taskMediaKeys[taskID];
@@ -584,7 +584,7 @@ static NSString *const kNFBDownloadedHistoryDefaultsKey = @"NFBDownloadedVideoHi
 
 @end
 
-// MARK: - Emplacement fixe du bouton 1-clic (Feed + Reels, tous formats 9:16 / 16:9 / carré)
+// MARK: - Emplacement fixe du bouton 1-clic (ancré à l'écran en plein écran / Reels, au cadre visible sur le feed)
 
 static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
 static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
@@ -600,43 +600,56 @@ static UIView *NFBFindHostViewForLayer(CALayer *layer) {
     return nil;
 }
 
+static UIViewController *NFBFindOwningViewController(UIView *view) {
+    UIResponder *responder = view;
+    while (responder) {
+        if ([responder isKindOfClass:[UIViewController class]]) {
+            return (UIViewController *)responder;
+        }
+        responder = responder.nextResponder;
+    }
+    return nil;
+}
+
 static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
     if (!hostView) return nil;
     CGSize screenSize = UIScreen.mainScreen.bounds.size;
 
-    // 1. Détection Plein écran / Reels (même si la vidéo est 16:9 centrée au milieu de l'écran)
+    // 1. Vérifier si la vidéo est dans une cellule (Feed ou Reels)
     UIView *cur = hostView;
-    UIView *fullscreenScrollParent = nil;
+    UIView *cellContainer = nil;
+    BOOL isFullscreenCell = NO;
+
     while (cur) {
         if ([cur isKindOfClass:[UICollectionViewCell class]]) {
-            if (cur.bounds.size.height >= screenSize.height * 0.72) {
-                if (isFullscreenOut) *isFullscreenOut = YES;
-                return ((UICollectionViewCell *)cur).contentView;
-            }
+            cellContainer = ((UICollectionViewCell *)cur).contentView;
+            isFullscreenCell = (cur.bounds.size.height >= screenSize.height * 0.80);
             break;
         }
         if ([cur isKindOfClass:[UITableViewCell class]]) {
-            if (cur.bounds.size.height >= screenSize.height * 0.72) {
-                if (isFullscreenOut) *isFullscreenOut = YES;
-                return ((UITableViewCell *)cur).contentView;
-            }
+            cellContainer = ((UITableViewCell *)cur).contentView;
+            isFullscreenCell = (cur.bounds.size.height >= screenSize.height * 0.80);
             break;
-        }
-        if ([cur isKindOfClass:[UIScrollView class]] &&
-            ![cur isKindOfClass:[UITableView class]] &&
-            ![cur isKindOfClass:[UICollectionView class]] &&
-            cur.bounds.size.height >= screenSize.height * 0.72) {
-            fullscreenScrollParent = cur.superview ?: cur;
         }
         cur = cur.superview;
     }
 
-    if (fullscreenScrollParent) {
+    // Cas A : Mode Reels (cellule plein écran) -> ancré sur le contentView fixe de la cellule
+    if (cellContainer && isFullscreenCell) {
         if (isFullscreenOut) *isFullscreenOut = YES;
-        return fullscreenScrollParent;
+        return cellContainer;
     }
 
-    // 2. Mode Feed : on s'ancre sur le cadre visible (clipsToBounds) pour éviter tout débordement
+    // Cas B : Lecteur plein écran (hors cellule de feed) -> ancré sur la vue fixe du ViewController (hors zoom !)
+    if (!cellContainer) {
+        UIViewController *vc = NFBFindOwningViewController(hostView);
+        if (vc && vc.view && vc.view.window) {
+            if (isFullscreenOut) *isFullscreenOut = YES;
+            return vc.view;
+        }
+    }
+
+    // Cas C : Mode Feed -> ancré sur le cadre visible (clipsToBounds) à l'intérieur de la cellule
     if (isFullscreenOut) *isFullscreenOut = NO;
     UIView *bestClipped = nil;
     UIView *fallbackTarget = hostView;
@@ -648,7 +661,7 @@ static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
         CGSize sz = cur.bounds.size;
         if (sz.width >= 80.0 && sz.height >= 80.0 &&
             sz.width <= screenSize.width + 2.0 &&
-            sz.height < screenSize.height * 0.72) {
+            sz.height < screenSize.height * 0.80) {
             if (cur.clipsToBounds || cur.layer.masksToBounds) {
                 bestClipped = cur;
             }
@@ -697,7 +710,9 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
 
     if (!player) {
         NFBQuickDownloadButton *oldBtn = NFBGetButtonForLayer(playerLayer);
-        if (oldBtn) oldBtn.hidden = YES;
+        if (oldBtn && (oldBtn.nfb_player == nil || oldBtn.nfb_player == playerLayer.player)) {
+            oldBtn.hidden = YES;
+        }
         return;
     }
 
@@ -731,7 +746,8 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
         NSLayoutXAxisAnchor *trailingAnchor = isFullscreen
                                                   ? targetView.safeAreaLayoutGuide.trailingAnchor
                                                   : targetView.trailingAnchor;
-        CGFloat topConstant = isFullscreen ? 58.0 : 10.0;
+        // En plein écran : placé juste en dessous du bouton "..." en haut à droite
+        CGFloat topConstant = isFullscreen ? 56.0 : 10.0;
         CGFloat trailingConstant = isFullscreen ? -14.0 : -10.0;
 
         [NSLayoutConstraint activateConstraints:@[
