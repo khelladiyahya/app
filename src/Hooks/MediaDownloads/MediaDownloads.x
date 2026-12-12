@@ -950,7 +950,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 
 @end
 
-// MARK: - Emplacement fiable du bouton 1-clic (séparation stricte Feed vs Plein écran / Reels)
+// MARK: - Emplacement fiable du bouton 1-clic (détection par largeur d'écran + cadre arrondi externe)
 
 static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
 static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
@@ -980,55 +980,37 @@ static UIViewController *NFBFindOwningViewController(UIView *view) {
 static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
     if (!hostView || !hostView.window) return nil;
     CGSize screenSize = hostView.window.bounds.size;
+    CGRect frameInWindow = [hostView convertRect:hostView.bounds toView:hostView.window];
 
-    // 1. Vérifier si la vidéo appartient à une cellule (Feed = UITableViewCell, Reels = UICollectionViewCell plein écran)
-    UIView *cur = hostView;
-    UITableViewCell *tableCell = nil;
-    UICollectionViewCell *collectionCell = nil;
-
-    while (cur) {
-        if ([cur isKindOfClass:[UITableViewCell class]]) {
-            tableCell = (UITableViewCell *)cur;
-            break;
-        }
-        if ([cur isKindOfClass:[UICollectionViewCell class]]) {
-            collectionCell = (UICollectionViewCell *)cur;
-            break;
-        }
-        cur = cur.superview;
-    }
-
-    // Cas A : Mode Reels (UICollectionViewCell plein écran) -> ancré dans la cellule plein écran
-    if (collectionCell && collectionCell.bounds.size.height >= screenSize.height * 0.80) {
+    // 1. Plein écran / Reels : occupe toute la largeur de l'écran (sur le feed, il y a toujours des marges)
+    if (frameInWindow.size.width >= screenSize.width - 8.0) {
         if (isFullscreenOut) *isFullscreenOut = YES;
-        return collectionCell.contentView;
-    }
-
-    // Cas B : Lecteur plein écran autonome (aucune cellule de feed) -> ancré sur le ViewController fixe
-    if (!tableCell && !collectionCell) {
         UIViewController *vc = NFBFindOwningViewController(hostView);
         if (vc && vc.view && vc.view.window) {
-            if (isFullscreenOut) *isFullscreenOut = YES;
             return vc.view;
         }
+        return hostView.superview ?: hostView;
     }
 
-    // Cas C : Mode Feed (toujours dans une cellule) -> ancré sur le cadre visible de la vidéo, JAMAIS sur vc.view
+    // 2. Mode Feed : on prend le cadre arrondi externe (clipsToBounds) dans la cellule
     if (isFullscreenOut) *isFullscreenOut = NO;
-    cur = hostView;
-    while (cur && cur != tableCell && cur != collectionCell) {
+    UIView *bestCard = nil;
+    UIView *cur = hostView;
+    while (cur &&
+           ![cur isKindOfClass:[UITableViewCell class]] &&
+           ![cur isKindOfClass:[UICollectionViewCell class]]) {
         CGSize sz = cur.bounds.size;
         BOOL isClippedCard = (cur.clipsToBounds || cur.layer.masksToBounds || cur.layer.cornerRadius >= 6.0);
         if (isClippedCard &&
             sz.width >= 80.0 && sz.height >= 80.0 &&
-            sz.width <= screenSize.width &&
+            sz.width < screenSize.width - 8.0 &&
             sz.height < screenSize.height * 0.85) {
-            return cur;
+            bestCard = cur;
         }
         cur = cur.superview;
     }
 
-    return hostView;
+    return bestCard ?: hostView;
 }
 
 static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender) {
@@ -1065,7 +1047,6 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
 
     if (!player) {
         NFBQuickDownloadButton *oldBtn = NFBGetButtonForLayer(playerLayer);
-        // Ne cacher le bouton que s'il n'est plus lié à un autre lecteur actif
         if (oldBtn && oldBtn.nfb_player == nil) {
             oldBtn.hidden = YES;
         }
