@@ -163,7 +163,7 @@ static NSString *NFBMediaKeyForPlayer(AVPlayer *player) {
 }
 @end
 
-// MARK: - Gestionnaire de téléchargements simultanés + Dynamic Island dépliable (ETA + Mo/s + Alerte >500 Mo)
+// MARK: - Gestionnaire de téléchargements simultanés + Dynamic Island agrandie
 
 static NSString *const kNFBDownloadedHistoryDefaultsKey = @"NFBDownloadedVideoHistory_v1";
 static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 500 Mo
@@ -333,12 +333,12 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 - (CGRect)pillFrameForWindow:(UIWindow *)window expanded:(BOOL)expanded itemCount:(NSUInteger)itemCount {
     CGFloat topInset = window.safeAreaInsets.top;
     CGFloat pillY = (topInset >= 48.0) ? (topInset - 2.0) : (MAX(topInset, 20.0) + 4.0);
-    CGFloat maxW = window.bounds.size.width - 28.0;
-    CGFloat pillWidth = expanded ? MIN(340.0, maxW) : MIN(295.0, maxW);
-    CGFloat headerH = 44.0;
+    CGFloat maxW = window.bounds.size.width - 22.0;
+    CGFloat pillWidth = expanded ? MIN(356.0, maxW) : MIN(318.0, maxW);
+    CGFloat headerH = 50.0;
     CGFloat listH = 0.0;
     if (expanded && itemCount > 0) {
-        listH = MIN((CGFloat)itemCount * 38.0 + 10.0, 210.0);
+        listH = MIN((CGFloat)itemCount * 40.0 + 10.0, 220.0);
     }
     CGFloat totalH = headerH + listH;
     CGFloat pillX = (window.bounds.size.width - pillWidth) * 0.5;
@@ -353,14 +353,14 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
                                          expanded:(self.isExpanded && self.taskOrder.count > 0)
                                         itemCount:self.taskOrder.count];
     CGFloat pillWidth = targetFrame.size.width;
-    CGFloat headerH = 44.0;
+    CGFloat headerH = 50.0;
 
     if (!self.pillView || self.pillView.superview != window) {
         [self.pillView removeFromSuperview];
 
         UIView *pill = [[UIView alloc] initWithFrame:targetFrame];
         pill.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.96];
-        pill.layer.cornerRadius = 22.0;
+        pill.layer.cornerRadius = 25.0;
         pill.layer.borderWidth = 0.8;
         pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
         pill.layer.shadowColor = UIColor.blackColor.CGColor;
@@ -379,38 +379,38 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
         [header addGestureRecognizer:tap];
         [pill addSubview:header];
 
-        UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(12, 13, 18, 18)];
+        UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(14, 15, 20, 20)];
         icon.contentMode = UIViewContentModeScaleAspectFit;
         icon.tintColor = [UIColor colorWithRed:0.15 green:0.68 blue:1.0 alpha:1.0];
         [header addSubview:icon];
 
-        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(36, 5, pillWidth - 64, 17)];
-        label.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(40, 6, pillWidth - 68, 18)];
+        label.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
         label.textColor = UIColor.whiteColor;
         label.textAlignment = NSTextAlignmentLeft;
         label.adjustsFontSizeToFitWidth = YES;
         label.minimumScaleFactor = 0.78;
         [header addSubview:label];
 
-        UILabel *subLabel = [[UILabel alloc] initWithFrame:CGRectMake(36, 22, pillWidth - 64, 14)];
-        subLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+        UILabel *subLabel = [[UILabel alloc] initWithFrame:CGRectMake(40, 25, pillWidth - 68, 15)];
+        subLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightMedium];
         subLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
         subLabel.textAlignment = NSTextAlignmentLeft;
         subLabel.adjustsFontSizeToFitWidth = YES;
         subLabel.minimumScaleFactor = 0.78;
         [header addSubview:subLabel];
 
-        UIImageView *chevron = [[UIImageView alloc] initWithFrame:CGRectMake(pillWidth - 26, 15, 14, 14)];
+        UIImageView *chevron = [[UIImageView alloc] initWithFrame:CGRectMake(pillWidth - 28, 17, 15, 15)];
         chevron.contentMode = UIViewContentModeScaleAspectFit;
         chevron.tintColor = [UIColor colorWithWhite:0.7 alpha:1.0];
         [header addSubview:chevron];
 
-        UIView *track = [[UIView alloc] initWithFrame:CGRectMake(14, headerH - 3.5, pillWidth - 28, 2.5)];
+        UIView *track = [[UIView alloc] initWithFrame:CGRectMake(16, headerH - 4.0, pillWidth - 32, 3.0)];
         track.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
-        track.layer.cornerRadius = 1.25;
+        track.layer.cornerRadius = 1.5;
         track.clipsToBounds = YES;
 
-        UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 2.5)];
+        UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 3.0)];
         fill.backgroundColor = [UIColor colorWithRed:0.15 green:0.68 blue:1.0 alpha:1.0];
         [track addSubview:fill];
         [header addSubview:track];
@@ -442,16 +442,16 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
     BOOL showList = (self.isExpanded && self.taskOrder.count > 0);
     CGRect targetFrame = [self pillFrameForWindow:window expanded:showList itemCount:self.taskOrder.count];
     CGFloat w = targetFrame.size.width;
-    CGFloat headerH = 44.0;
+    CGFloat headerH = 50.0;
     CGFloat listH = MAX(0.0, targetFrame.size.height - headerH);
 
     void (^applyLayout)(void) = ^{
         self.pillView.frame = targetFrame;
         self.pillHeaderView.frame = CGRectMake(0, 0, w, headerH);
-        self.pillLabel.frame = CGRectMake(36, 5, w - 64, 17);
-        self.pillSubLabel.frame = CGRectMake(36, 22, w - 64, 14);
-        self.pillChevronView.frame = CGRectMake(w - 26, 15, 14, 14);
-        self.pillBarTrack.frame = CGRectMake(14, headerH - 3.5, w - 28, 2.5);
+        self.pillLabel.frame = CGRectMake(40, 6, w - 68, 18);
+        self.pillSubLabel.frame = CGRectMake(40, 25, w - 68, 15);
+        self.pillChevronView.frame = CGRectMake(w - 28, 17, 15, 15);
+        self.pillBarTrack.frame = CGRectMake(16, headerH - 4.0, w - 32, 3.0);
         self.pillListScrollView.frame = CGRectMake(0, headerH, w, listH);
         self.pillListScrollView.alpha = showList ? 1.0 : 0.0;
     };
@@ -479,16 +479,16 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
     CGFloat w = self.pillListScrollView.bounds.size.width;
     if (w < 100.0) {
         UIWindow *window = [self activeKeyWindow];
-        w = window ? MIN(340.0, window.bounds.size.width - 28.0) : 300.0;
+        w = window ? MIN(356.0, window.bounds.size.width - 22.0) : 320.0;
     }
 
     CGFloat y = 4.0;
-    CGFloat rowH = 38.0;
+    CGFloat rowH = 40.0;
 
     for (NSNumber *taskID in self.taskOrder) {
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(10, y, w - 20, rowH - 4)];
         row.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
-        row.layer.cornerRadius = 10.0;
+        row.layer.cornerRadius = 11.0;
 
         long long written = [self.taskWrittenBytes[taskID] longLongValue];
         long long expected = [self.taskExpectedBytes[taskID] longLongValue];
@@ -504,23 +504,23 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
             sizeText = [NSString stringWithFormat:@"%.0f/%.0f Mo", wMB, eMB];
         }
 
-        UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 4, w - 76, 15)];
-        titleLbl.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 4, w - 76, 16)];
+        titleLbl.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
         titleLbl.textColor = isLarge ? [UIColor systemOrangeColor] : UIColor.whiteColor;
         titleLbl.text = isLarge
                             ? [NSString stringWithFormat:@"⚠️ Vidéo #%ld (>500 Mo)", (long)idx]
                             : [NSString stringWithFormat:@"Vidéo #%ld", (long)idx];
         [row addSubview:titleLbl];
 
-        UILabel *detailLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 19, w - 76, 13)];
-        detailLbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+        UILabel *detailLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 20, w - 76, 14)];
+        detailLbl.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
         detailLbl.textColor = isLarge ? [UIColor colorWithRed:1.0 green:0.7 blue:0.3 alpha:1.0]
                                       : [UIColor colorWithWhite:0.72 alpha:1.0];
         detailLbl.text = [NSString stringWithFormat:@"%@ • %ld%%", sizeText, (long)pct];
         [row addSubview:detailLbl];
 
         UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        cancelBtn.frame = CGRectMake(row.bounds.size.width - 34, 3, 28, 28);
+        cancelBtn.frame = CGRectMake(row.bounds.size.width - 34, 4, 28, 28);
         cancelBtn.backgroundColor = [UIColor colorWithRed:0.9 green:0.25 blue:0.25 alpha:0.22];
         cancelBtn.tintColor = [UIColor systemRedColor];
         cancelBtn.layer.cornerRadius = 14.0;
@@ -616,7 +616,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
         NSUInteger genID = self.pillGeneration;
 
         UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
+            [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightSemibold];
         self.pillIconView.image = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
         self.pillIconView.tintColor = color;
         self.pillLabel.text = message;
@@ -624,7 +624,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
         self.pillChevronView.hidden = YES;
         self.pillView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
         self.pillBarFill.backgroundColor = color;
-        self.pillBarFill.frame = CGRectMake(0, 0, self.pillBarTrack.bounds.size.width, 2.5);
+        self.pillBarFill.frame = CGRectMake(0, 0, self.pillBarTrack.bounds.size.width, 3.0);
 
         [UIView animateWithDuration:0.2 animations:^{
             self.pillView.alpha = 1.0;
@@ -677,7 +677,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
     long long totalWrittenBatch = self.batchCompletedBytes + activeWritten;
     long long totalExpectedBatch = self.batchCompletedBytes + activeExpected;
 
-    // Calcul de vitesse lissée (Mo/s) et ETA
     if (self.lastSpeedSampleTime > 0 && (now - self.lastSpeedSampleTime) >= 0.45) {
         double dt = now - self.lastSpeedSampleTime;
         long long dBytes = totalWrittenBatch - self.lastSpeedSampleBytes;
@@ -733,7 +732,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
                           : [UIColor colorWithRed:0.15 green:0.68 blue:1.0 alpha:1.0];
 
     UIImageSymbolConfiguration *cfg =
-        [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
+        [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightSemibold];
     self.pillIconView.image = [UIImage systemImageNamed:(hasLargeFile ? @"exclamationmark.triangle.fill" : @"arrow.down.circle.fill")
                                       withConfiguration:cfg];
     self.pillIconView.tintColor = accent;
@@ -746,7 +745,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
                               speedStr, etaStr, hasLargeFile ? @" • >500 Mo !" : @""];
 
     UIImageSymbolConfiguration *chevCfg =
-        [UIImageSymbolConfiguration configurationWithPointSize:11.0 weight:UIImageSymbolWeightBold];
+        [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightBold];
     self.pillChevronView.hidden = NO;
     self.pillChevronView.image = [UIImage systemImageNamed:(self.isExpanded ? @"chevron.up" : @"chevron.down")
                                          withConfiguration:chevCfg];
@@ -760,7 +759,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
     CGFloat targetWidth = self.pillBarTrack.bounds.size.width * overallProgress;
     [UIView animateWithDuration:0.18 animations:^{
         self.pillView.alpha = 1.0;
-        self.pillBarFill.frame = CGRectMake(0, 0, targetWidth, 2.5);
+        self.pillBarFill.frame = CGRectMake(0, 0, targetWidth, 3.0);
     }];
 }
 
@@ -951,7 +950,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 
 @end
 
-// MARK: - Emplacement fixe du bouton 1-clic (Plein écran / Reels + Feed tous formats)
+// MARK: - Emplacement fiable du bouton 1-clic (séparation stricte Feed vs Plein écran / Reels)
 
 static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
 static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
@@ -981,38 +980,49 @@ static UIViewController *NFBFindOwningViewController(UIView *view) {
 static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
     if (!hostView || !hostView.window) return nil;
     CGSize screenSize = hostView.window.bounds.size;
-    CGRect frameInWindow = [hostView convertRect:hostView.bounds toView:hostView.window];
 
-    BOOL looksFullscreen = (frameInWindow.size.width >= screenSize.width - 4.0) ||
-                           (frameInWindow.size.height >= screenSize.height * 0.72);
+    // 1. Vérifier si la vidéo appartient à une cellule (Feed = UITableViewCell, Reels = UICollectionViewCell plein écran)
+    UIView *cur = hostView;
+    UITableViewCell *tableCell = nil;
+    UICollectionViewCell *collectionCell = nil;
 
-    if (looksFullscreen) {
-        if (isFullscreenOut) *isFullscreenOut = YES;
-        UIViewController *vc = NFBFindOwningViewController(hostView);
-        if (vc && vc.view && vc.view.window) {
-            return vc.view;
+    while (cur) {
+        if ([cur isKindOfClass:[UITableViewCell class]]) {
+            tableCell = (UITableViewCell *)cur;
+            break;
         }
-        UIView *cur = hostView;
-        while (cur) {
-            if ([cur isKindOfClass:[UICollectionViewCell class]]) {
-                return ((UICollectionViewCell *)cur).contentView;
-            }
-            cur = cur.superview;
+        if ([cur isKindOfClass:[UICollectionViewCell class]]) {
+            collectionCell = (UICollectionViewCell *)cur;
+            break;
         }
-        return hostView.superview ?: hostView;
+        cur = cur.superview;
     }
 
+    // Cas A : Mode Reels (UICollectionViewCell plein écran) -> ancré dans la cellule plein écran
+    if (collectionCell && collectionCell.bounds.size.height >= screenSize.height * 0.80) {
+        if (isFullscreenOut) *isFullscreenOut = YES;
+        return collectionCell.contentView;
+    }
+
+    // Cas B : Lecteur plein écran autonome (aucune cellule de feed) -> ancré sur le ViewController fixe
+    if (!tableCell && !collectionCell) {
+        UIViewController *vc = NFBFindOwningViewController(hostView);
+        if (vc && vc.view && vc.view.window) {
+            if (isFullscreenOut) *isFullscreenOut = YES;
+            return vc.view;
+        }
+    }
+
+    // Cas C : Mode Feed (toujours dans une cellule) -> ancré sur le cadre visible de la vidéo, JAMAIS sur vc.view
     if (isFullscreenOut) *isFullscreenOut = NO;
-    UIView *cur = hostView;
-    while (cur &&
-           ![cur isKindOfClass:[UITableViewCell class]] &&
-           ![cur isKindOfClass:[UICollectionViewCell class]]) {
+    cur = hostView;
+    while (cur && cur != tableCell && cur != collectionCell) {
         CGSize sz = cur.bounds.size;
         BOOL isClippedCard = (cur.clipsToBounds || cur.layer.masksToBounds || cur.layer.cornerRadius >= 6.0);
         if (isClippedCard &&
             sz.width >= 80.0 && sz.height >= 80.0 &&
-            sz.width < screenSize.width - 4.0 &&
-            sz.height < screenSize.height * 0.72) {
+            sz.width <= screenSize.width &&
+            sz.height < screenSize.height * 0.85) {
             return cur;
         }
         cur = cur.superview;
@@ -1055,7 +1065,8 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
 
     if (!player) {
         NFBQuickDownloadButton *oldBtn = NFBGetButtonForLayer(playerLayer);
-        if (oldBtn && (oldBtn.nfb_player == nil || oldBtn.nfb_player == playerLayer.player)) {
+        // Ne cacher le bouton que s'il n'est plus lié à un autre lecteur actif
+        if (oldBtn && oldBtn.nfb_player == nil) {
             oldBtn.hidden = YES;
         }
         return;
@@ -1108,7 +1119,8 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
     btn.nfb_player = player;
     NSString *mediaKey = NFBMediaKeyForPlayer(player);
     btn.nfb_mediaKey = mediaKey;
-    BOOL alreadySaved = [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
+    BOOL alreadySaved = (mediaKey.length > 0) &&
+                        [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
     [btn nfb_setDownloadedStyle:alreadySaved];
 
     btn.hidden = NO;
@@ -1151,7 +1163,10 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
     if (!player || self.bounds.size.width < 80.0 || self.bounds.size.height < 80.0) return;
 
     NFBQuickDownloadButton *existing = NFBGetButtonForLayer(self);
-    if (!existing || existing.hidden || existing.nfb_player != player) {
+    NSString *currentKey = NFBMediaKeyForPlayer(player);
+    BOOL keyChanged = (currentKey.length > 0 && ![existing.nfb_mediaKey isEqualToString:currentKey]);
+
+    if (!existing || existing.hidden || existing.nfb_player != player || keyChanged) {
         __weak AVPlayerLayer *weakLayer = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             AVPlayerLayer *strongLayer = weakLayer;
