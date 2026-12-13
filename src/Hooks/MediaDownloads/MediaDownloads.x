@@ -166,12 +166,12 @@ static NSString *NFBMediaKeyForPlayer(AVPlayer *player) {
         [UIImageSymbolConfiguration configurationWithPointSize:15.0
                                                         weight:UIImageSymbolWeightBold];
     if (downloaded) {
-        self.backgroundColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.32 alpha:0.88];
+        self.backgroundColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.32 alpha:0.90];
         self.tintColor = UIColor.whiteColor;
         [self setImage:[UIImage systemImageNamed:@"checkmark" withConfiguration:cfg]
               forState:UIControlStateNormal];
     } else {
-        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.58];
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
         self.tintColor = UIColor.whiteColor;
         [self setImage:[UIImage systemImageNamed:@"arrow.down.to.line" withConfiguration:cfg]
               forState:UIControlStateNormal];
@@ -229,6 +229,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 @property (nonatomic, strong) UIScrollView *pillListScrollView;
 
 + (instancetype)sharedManager;
+- (UIWindow *)activeKeyWindow;
 - (BOOL)isAlreadyDownloadedKey:(NSString *)mediaKey;
 - (void)registerButton:(NFBQuickDownloadButton *)button;
 - (void)enqueueDownloadWithURL:(NSURL *)url mediaKey:(NSString *)mediaKey;
@@ -973,10 +974,10 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 
 @end
 
-// MARK: - Bouton 1-clic sur la vidéo (régulé : lecture en direct + séparation stricte Feed / Plein écran)
+// MARK: - Bouton unique déplaçable au doigt pour le mode Plein écran / Reels
 
-static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
-static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
+static NSString *const kNFBFullscreenBtnXKey = @"NFBFullscreenBtnCenterX_v1";
+static NSString *const kNFBFullscreenBtnYKey = @"NFBFullscreenBtnCenterY_v1";
 
 static UIView *NFBFindHostViewForLayer(CALayer *layer) {
     CALayer *cur = layer;
@@ -989,81 +990,26 @@ static UIView *NFBFindHostViewForLayer(CALayer *layer) {
     return nil;
 }
 
-static UIViewController *NFBFindOwningViewController(UIView *view) {
-    UIResponder *responder = view;
-    while (responder) {
-        if ([responder isKindOfClass:[UIViewController class]]) {
-            return (UIViewController *)responder;
-        }
-        responder = responder.nextResponder;
-    }
-    return nil;
-}
+static BOOL NFBIsFullscreenPlayerLayer(AVPlayerLayer *playerLayer) {
+    if (!playerLayer || !playerLayer.superlayer) return NO;
+    UIView *hostView = NFBFindHostViewForLayer(playerLayer);
+    if (!hostView || !hostView.window) return NO;
 
-static void NFBResetQuickButtonsInViewHierarchy(UIView *rootView) {
-    if (!rootView) return;
-    NFBQuickDownloadButton *directBtn = objc_getAssociatedObject(rootView, kNFBQuickBtnOnViewKey);
-    if (directBtn) {
-        [directBtn nfb_resetForReuse];
-    }
-    for (UIView *sub in rootView.subviews) {
-        if ([sub isKindOfClass:[NFBQuickDownloadButton class]]) {
-            [(NFBQuickDownloadButton *)sub nfb_resetForReuse];
-        } else {
-            NFBResetQuickButtonsInViewHierarchy(sub);
-        }
-    }
-}
-
-static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
-    if (!hostView || !hostView.window) return nil;
-    CGSize screenSize = hostView.window.bounds.size;
-    CGRect frameInWindow = [hostView convertRect:hostView.bounds toView:hostView.window];
-
-    // Vérifier si la vidéo est dans une cellule du feed (UITableViewCell)
-    BOOL insideFeedTableCell = NO;
     UIView *cur = hostView;
     while (cur) {
         if ([cur isKindOfClass:[UITableViewCell class]]) {
-            insideFeedTableCell = YES;
-            break;
+            return NO; // Vidéo sur l'accueil (Feed)
         }
         cur = cur.superview;
     }
 
-    // 1. Plein écran / Reels (hors UITableViewCell de feed et largeur écran complète)
-    if (!insideFeedTableCell && frameInWindow.size.width >= screenSize.width - 8.0) {
-        if (isFullscreenOut) *isFullscreenOut = YES;
-        UIViewController *vc = NFBFindOwningViewController(hostView);
-        if (vc && vc.view && vc.view.window) {
-            return vc.view;
-        }
-        return hostView.superview ?: hostView;
-    }
-
-    // 2. Mode Feed : cadre arrondi externe dans la cellule (JAMAIS sur vc.view)
-    if (isFullscreenOut) *isFullscreenOut = NO;
-    UIView *bestCard = nil;
-    cur = hostView;
-    while (cur &&
-           ![cur isKindOfClass:[UITableViewCell class]] &&
-           ![cur isKindOfClass:[UICollectionViewCell class]]) {
-        CGSize sz = cur.bounds.size;
-        BOOL isClippedCard = (cur.clipsToBounds || cur.layer.masksToBounds || cur.layer.cornerRadius >= 6.0);
-        if (isClippedCard &&
-            sz.width >= 80.0 && sz.height >= 80.0 &&
-            sz.width <= screenSize.width &&
-            sz.height < screenSize.height * 0.85) {
-            bestCard = cur;
-        }
-        cur = cur.superview;
-    }
-
-    return bestCard ?: hostView;
+    CGSize screenSize = hostView.window.bounds.size;
+    CGRect frameInWindow = [hostView convertRect:hostView.bounds toView:hostView.window];
+    return (frameInWindow.size.width >= screenSize.width - 8.0) &&
+           (frameInWindow.size.height >= 120.0);
 }
 
 static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender) {
-    // Lecture EN DIRECT du flux actif dans le lecteur de CE cadre (jamais d'ancienne URL en cache)
     AVPlayerLayer *layer = sender.nfb_playerLayer;
     AVPlayer *livePlayer = (layer && layer.superlayer) ? layer.player : nil;
 
@@ -1086,6 +1032,226 @@ static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender) {
     }
 }
 
+@interface NFBFullscreenDownloadOverlay : NSObject
+@property (nonatomic, strong) NSHashTable<AVPlayerLayer *> *fullscreenLayers;
+@property (nonatomic, strong) NFBQuickDownloadButton *floatingButton;
+@property (nonatomic, strong) NSTimer *pollTimer;
++ (instancetype)sharedOverlay;
+- (void)registerFullscreenLayer:(AVPlayerLayer *)layer;
+- (void)refreshNow;
+@end
+
+@implementation NFBFullscreenDownloadOverlay
+
++ (instancetype)sharedOverlay {
+    static NFBFullscreenDownloadOverlay *overlay = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        overlay = [[self alloc] init];
+    });
+    return overlay;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _fullscreenLayers = [NSHashTable weakObjectsHashTable];
+    }
+    return self;
+}
+
+- (void)registerFullscreenLayer:(AVPlayerLayer *)layer {
+    if (!layer) return;
+    [self.fullscreenLayers addObject:layer];
+    [self startPollingIfNeeded];
+    [self refreshNow];
+}
+
+- (void)startPollingIfNeeded {
+    if (self.pollTimer) return;
+    __weak typeof(self) weakSelf = self;
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.35
+                                                     repeats:YES
+                                                       block:^(NSTimer *timer) {
+        [weakSelf refreshNow];
+    }];
+}
+
+- (void)stopPolling {
+    [self.pollTimer invalidate];
+    self.pollTimer = nil;
+}
+
+- (CGPoint)clampedCenter:(CGPoint)center inWindow:(UIWindow *)window {
+    CGFloat radius = 22.0;
+    UIEdgeInsets safe = window.safeAreaInsets;
+    CGFloat minX = safe.left + radius + 8.0;
+    CGFloat maxX = window.bounds.size.width - safe.right - radius - 8.0;
+    CGFloat minY = safe.top + radius + 56.0;
+    CGFloat maxY = window.bounds.size.height - safe.bottom - radius - 24.0;
+    return CGPointMake(MAX(minX, MIN(maxX, center.x)), MAX(minY, MIN(maxY, center.y)));
+}
+
+- (void)ensureFloatingButtonInWindow:(UIWindow *)window {
+    if (!window) return;
+    if (!self.floatingButton) {
+        NFBQuickDownloadButton *btn = [NFBQuickDownloadButton buttonWithType:UIButtonTypeSystem];
+        btn.frame = CGRectMake(0, 0, 44.0, 44.0);
+        btn.layer.cornerRadius = 22.0;
+        btn.layer.borderWidth = 1.0;
+        btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+        btn.layer.shadowColor = UIColor.blackColor.CGColor;
+        btn.layer.shadowOpacity = 0.35;
+        btn.layer.shadowRadius = 6.0;
+        btn.layer.shadowOffset = CGSizeMake(0, 2);
+        btn.layer.zPosition = 99990;
+        btn.hidden = YES;
+        [btn nfb_setDownloadedStyle:NO];
+
+        [btn addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+            NFBHandleQuickDownloadTap((NFBQuickDownloadButton *)action.sender);
+        }] forControlEvents:UIControlEventTouchUpInside];
+
+        UIPanGestureRecognizer *pan =
+            [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+        [btn addGestureRecognizer:pan];
+
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        CGFloat savedX = [defaults objectForKey:kNFBFullscreenBtnXKey]
+                             ? [defaults doubleForKey:kNFBFullscreenBtnXKey]
+                             : (window.bounds.size.width - 34.0);
+        CGFloat savedY = [defaults objectForKey:kNFBFullscreenBtnYKey]
+                             ? [defaults doubleForKey:kNFBFullscreenBtnYKey]
+                             : (window.bounds.size.height * 0.52);
+        btn.center = [self clampedCenter:CGPointMake(savedX, savedY) inWindow:window];
+
+        [window addSubview:btn];
+        self.floatingButton = btn;
+        [[NFBQuickDownloadManager sharedManager] registerButton:btn];
+    } else if (self.floatingButton.superview != window) {
+        [self.floatingButton removeFromSuperview];
+        [window addSubview:self.floatingButton];
+        self.floatingButton.center = [self clampedCenter:self.floatingButton.center inWindow:window];
+    }
+}
+
+- (void)handleDrag:(UIPanGestureRecognizer *)pan {
+    UIWindow *window = self.floatingButton.window;
+    if (!window) return;
+
+    CGPoint translation = [pan translationInView:window];
+    CGPoint nextCenter = CGPointMake(self.floatingButton.center.x + translation.x,
+                                     self.floatingButton.center.y + translation.y);
+    self.floatingButton.center = [self clampedCenter:nextCenter inWindow:window];
+    [pan setTranslation:CGPointZero inView:window];
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults setDouble:self.floatingButton.center.x forKey:kNFBFullscreenBtnXKey];
+        [defaults setDouble:self.floatingButton.center.y forKey:kNFBFullscreenBtnYKey];
+    }
+}
+
+- (void)refreshNow {
+    UIWindow *window = [[NFBQuickDownloadManager sharedManager] activeKeyWindow];
+    if (!window) {
+        self.floatingButton.hidden = YES;
+        return;
+    }
+
+    AVPlayerLayer *activeLayer = nil;
+    CGFloat bestScore = -1.0;
+    BOOL hasAnyValidFullscreenLayer = NO;
+    CGRect screenBounds = window.bounds;
+
+    for (AVPlayerLayer *layer in [self.fullscreenLayers allObjects]) {
+        if (!NFBIsFullscreenPlayerLayer(layer)) continue;
+        hasAnyValidFullscreenLayer = YES;
+
+        AVPlayer *player = layer.player;
+        if (!player || player.rate <= 0.01f) continue;
+
+        UIView *hostView = NFBFindHostViewForLayer(layer);
+        CGRect rect = [hostView convertRect:hostView.bounds toView:window];
+        CGRect visible = CGRectIntersection(rect, screenBounds);
+        if (CGRectIsNull(visible) || visible.size.width < 100.0 || visible.size.height < 100.0) {
+            continue;
+        }
+
+        CGFloat area = visible.size.width * visible.size.height;
+        if (area > bestScore) {
+            bestScore = area;
+            activeLayer = layer;
+        }
+    }
+
+    if (!hasAnyValidFullscreenLayer) {
+        self.floatingButton.hidden = YES;
+        self.floatingButton.nfb_playerLayer = nil;
+        self.floatingButton.nfb_mediaKey = nil;
+        [self stopPolling];
+        return;
+    }
+
+    if (!activeLayer) {
+        self.floatingButton.hidden = YES;
+        return;
+    }
+
+    [self ensureFloatingButtonInWindow:window];
+    self.floatingButton.nfb_playerLayer = activeLayer;
+    NSString *mediaKey = NFBMediaKeyForPlayer(activeLayer.player);
+    self.floatingButton.nfb_mediaKey = mediaKey;
+    BOOL alreadySaved = (mediaKey.length > 0) &&
+                        [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
+    [self.floatingButton nfb_setDownloadedStyle:alreadySaved];
+    self.floatingButton.hidden = NO;
+    [window bringSubviewToFront:self.floatingButton];
+}
+
+@end
+
+// MARK: - Bouton 1-clic sur l'accueil (Feed uniquement, inchangé)
+
+static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
+static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
+
+static void NFBResetQuickButtonsInViewHierarchy(UIView *rootView) {
+    if (!rootView) return;
+    NFBQuickDownloadButton *directBtn = objc_getAssociatedObject(rootView, kNFBQuickBtnOnViewKey);
+    if (directBtn) {
+        [directBtn nfb_resetForReuse];
+    }
+    for (UIView *sub in rootView.subviews) {
+        if ([sub isKindOfClass:[NFBQuickDownloadButton class]]) {
+            [(NFBQuickDownloadButton *)sub nfb_resetForReuse];
+        } else {
+            NFBResetQuickButtonsInViewHierarchy(sub);
+        }
+    }
+}
+
+static UIView *NFBFindFeedCardTargetView(UIView *hostView) {
+    if (!hostView || !hostView.window) return nil;
+    CGSize screenSize = hostView.window.bounds.size;
+    UIView *bestCard = nil;
+    UIView *cur = hostView;
+    while (cur &&
+           ![cur isKindOfClass:[UITableViewCell class]] &&
+           ![cur isKindOfClass:[UICollectionViewCell class]]) {
+        CGSize sz = cur.bounds.size;
+        BOOL isClippedCard = (cur.clipsToBounds || cur.layer.masksToBounds || cur.layer.cornerRadius >= 6.0);
+        if (isClippedCard &&
+            sz.width >= 80.0 && sz.height >= 80.0 &&
+            sz.width <= screenSize.width &&
+            sz.height < screenSize.height * 0.85) {
+            bestCard = cur;
+        }
+        cur = cur.superview;
+    }
+    return bestCard ?: hostView;
+}
+
 static NFBQuickDownloadButton *NFBGetButtonForLayer(AVPlayerLayer *playerLayer) {
     NFBWeakBox *box = objc_getAssociatedObject(playerLayer, kNFBQuickBtnOnLayerKey);
     if ([box isKindOfClass:[NFBWeakBox class]] && [box.value isKindOfClass:[NFBQuickDownloadButton class]]) {
@@ -1102,17 +1268,24 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
         if (oldBtn && (oldBtn.nfb_playerLayer == nil || oldBtn.nfb_playerLayer == playerLayer)) {
             [oldBtn nfb_resetForReuse];
         }
+        [[NFBFullscreenDownloadOverlay sharedOverlay] refreshNow];
         return;
     }
 
+    // Mode Plein écran / Reels -> délégué au bouton unique déplaçable au doigt
+    if (NFBIsFullscreenPlayerLayer(playerLayer)) {
+        [[NFBFullscreenDownloadOverlay sharedOverlay] registerFullscreenLayer:playerLayer];
+        return;
+    }
+
+    // Mode Accueil (Feed) -> bouton dans le cadre de la vidéo
     UIView *hostView = NFBFindHostViewForLayer(playerLayer);
     if (!hostView || !hostView.window ||
         hostView.bounds.size.width < 80.0 || hostView.bounds.size.height < 80.0) {
         return;
     }
 
-    BOOL isFullscreen = NO;
-    UIView *targetView = NFBFindFixedTargetView(hostView, &isFullscreen);
+    UIView *targetView = NFBFindFeedCardTargetView(hostView);
     if (!targetView || !targetView.window) return;
 
     NFBQuickDownloadButton *btn = objc_getAssociatedObject(targetView, kNFBQuickBtnOnViewKey);
@@ -1129,20 +1302,11 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
 
         [targetView addSubview:btn];
 
-        NSLayoutYAxisAnchor *topAnchor = isFullscreen
-                                             ? targetView.safeAreaLayoutGuide.topAnchor
-                                             : targetView.topAnchor;
-        NSLayoutXAxisAnchor *trailingAnchor = isFullscreen
-                                                  ? targetView.safeAreaLayoutGuide.trailingAnchor
-                                                  : targetView.trailingAnchor;
-        CGFloat topConstant = isFullscreen ? 56.0 : 10.0;
-        CGFloat trailingConstant = isFullscreen ? -14.0 : -10.0;
-
         [NSLayoutConstraint activateConstraints:@[
             [btn.widthAnchor constraintEqualToConstant:36.0],
             [btn.heightAnchor constraintEqualToConstant:36.0],
-            [btn.topAnchor constraintEqualToAnchor:topAnchor constant:topConstant],
-            [btn.trailingAnchor constraintEqualToAnchor:trailingAnchor constant:trailingConstant]
+            [btn.topAnchor constraintEqualToAnchor:targetView.topAnchor constant:10.0],
+            [btn.trailingAnchor constraintEqualToAnchor:targetView.trailingAnchor constant:-10.0]
         ]];
 
         objc_setAssociatedObject(targetView, kNFBQuickBtnOnViewKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1208,6 +1372,17 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
     if (![BHTSettings boolForKey:@"download_videos"]) return;
     AVPlayer *player = self.player;
     if (!player || self.bounds.size.width < 80.0 || self.bounds.size.height < 80.0) return;
+
+    if (NFBIsFullscreenPlayerLayer(self)) {
+        __weak AVPlayerLayer *weakLayer = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AVPlayerLayer *strongLayer = weakLayer;
+            if (strongLayer && strongLayer.player) {
+                [[NFBFullscreenDownloadOverlay sharedOverlay] registerFullscreenLayer:strongLayer];
+            }
+        });
+        return;
+    }
 
     NFBQuickDownloadButton *existing = NFBGetButtonForLayer(self);
     NSString *currentKey = NFBMediaKeyForPlayer(player);
