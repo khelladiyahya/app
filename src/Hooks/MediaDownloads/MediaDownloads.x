@@ -40,16 +40,32 @@ static dispatch_queue_t NFBVideoCacheQueue(void) {
 static NSString *NFBExtractVideoIDFromURLString(NSString *urlString) {
     if (urlString.length == 0) return nil;
     NSString *decoded = [urlString stringByRemovingPercentEncoding] ?: urlString;
-    static NSRegularExpression *regex = nil;
+
+    // 1. Correspondance stricte sur le chemin vidéo officiel de X (évite les horodatages)
+    static NSRegularExpression *strictRegex = nil;
+    static NSRegularExpression *fallbackRegex = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        regex = [NSRegularExpression regularExpressionWithPattern:@"([0-9]{10,22})"
-                                                          options:0
-                                                            error:nil];
+        strictRegex = [NSRegularExpression
+            regularExpressionWithPattern:@"(?:ext_tw_video|amplify_video|tweet_video|media)/([0-9]{10,22})"
+                                 options:0
+                                   error:nil];
+        fallbackRegex = [NSRegularExpression
+            regularExpressionWithPattern:@"/([0-9]{15,22})(?:/|\\.|\\?|$)"
+                                 options:0
+                                   error:nil];
     });
-    NSTextCheckingResult *match = [regex firstMatchInString:decoded
-                                                    options:0
-                                                      range:NSMakeRange(0, decoded.length)];
+
+    NSTextCheckingResult *match = [strictRegex firstMatchInString:decoded
+                                                          options:0
+                                                            range:NSMakeRange(0, decoded.length)];
+    if (match && match.numberOfRanges > 1) {
+        return [decoded substringWithRange:[match rangeAtIndex:1]];
+    }
+
+    match = [fallbackRegex firstMatchInString:decoded
+                                      options:0
+                                        range:NSMakeRange(0, decoded.length)];
     if (match && match.numberOfRanges > 1) {
         return [decoded substringWithRange:[match rangeAtIndex:1]];
     }
@@ -139,9 +155,11 @@ static NSString *NFBMediaKeyForPlayer(AVPlayer *player) {
 // MARK: - Bouton flottant 1-clic (déclaration)
 
 @interface NFBQuickDownloadButton : UIButton
+@property (nonatomic, weak) AVPlayerLayer *nfb_playerLayer;
 @property (nonatomic, weak) AVPlayer *nfb_player;
 @property (nonatomic, copy) NSString *nfb_mediaKey;
 - (void)nfb_setDownloadedStyle:(BOOL)downloaded;
+- (void)nfb_resetForReuse;
 @end
 
 @implementation NFBQuickDownloadButton
@@ -160,6 +178,14 @@ static NSString *NFBMediaKeyForPlayer(AVPlayer *player) {
         [self setImage:[UIImage systemImageNamed:@"arrow.down.to.line" withConfiguration:cfg]
               forState:UIControlStateNormal];
     }
+}
+
+- (void)nfb_resetForReuse {
+    self.nfb_playerLayer = nil;
+    self.nfb_player = nil;
+    self.nfb_mediaKey = nil;
+    self.hidden = YES;
+    [self nfb_setDownloadedStyle:NO];
 }
 @end
 
@@ -950,7 +976,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 
 @end
 
-// MARK: - Emplacement fiable du bouton 1-clic (détection par largeur d'écran + cadre arrondi externe)
+// MARK: - Emplacement fiable du bouton 1-clic + Réinitialisation stricte au recyclage des cellules
 
 static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
 static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
@@ -977,12 +1003,27 @@ static UIViewController *NFBFindOwningViewController(UIView *view) {
     return nil;
 }
 
+static void NFBResetQuickButtonsInViewHierarchy(UIView *rootView) {
+    if (!rootView) return;
+    NFBQuickDownloadButton *directBtn = objc_getAssociatedObject(rootView, kNFBQuickBtnOnViewKey);
+    if (directBtn) {
+        [directBtn nfb_resetForReuse];
+    }
+    for (UIView *sub in rootView.subviews) {
+        if ([sub isKindOfClass:[NFBQuickDownloadButton class]]) {
+            [(NFBQuickDownloadButton *)sub nfb_resetForReuse];
+        } else {
+            NFBResetQuickButtonsInViewHierarchy(sub);
+        }
+    }
+}
+
 static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
     if (!hostView || !hostView.window) return nil;
     CGSize screenSize = hostView.window.bounds.size;
     CGRect frameInWindow = [hostView convertRect:hostView.bounds toView:hostView.window];
 
-    // 1. Plein écran / Reels : occupe toute la largeur de l'écran (sur le feed, il y a toujours des marges)
+    // 1. Plein écran / Reels : occupe toute la largeur de l'écran
     if (frameInWindow.size.width >= screenSize.width - 8.0) {
         if (isFullscreenOut) *isFullscreenOut = YES;
         UIViewController *vc = NFBFindOwningViewController(hostView);
@@ -992,7 +1033,7 @@ static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
         return hostView.superview ?: hostView;
     }
 
-    // 2. Mode Feed : on prend le cadre arrondi externe (clipsToBounds) dans la cellule
+    // 2. Mode Feed : cadre arrondi externe dans la cellule
     if (isFullscreenOut) *isFullscreenOut = NO;
     UIView *bestCard = nil;
     UIView *cur = hostView;
@@ -1014,16 +1055,25 @@ static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
 }
 
 static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender) {
-    AVPlayer *player = sender.nfb_player;
-    NSURL *targetURL = nil;
-    NSString *mediaKey = sender.nfb_mediaKey;
+    // Vérification stricte : on lit UNIQUEMENT le lecteur actuellement attaché au cadre de CE bouton
+    AVPlayerLayer *layer = sender.nfb_playerLayer;
+    AVPlayer *player = (layer && layer.superlayer) ? layer.player : nil;
 
-    if (player && [player.currentItem.asset isKindOfClass:[AVURLAsset class]]) {
+    if (!player || player != sender.nfb_player) {
+        // Le lecteur a été recyclé ou détaché : on ne télécharge JAMAIS une ancienne vidéo
+        [sender nfb_resetForReuse];
+        UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+        [gen notificationOccurred:UINotificationFeedbackTypeError];
+        return;
+    }
+
+    NSURL *targetURL = nil;
+    NSString *mediaKey = nil;
+
+    if ([player.currentItem.asset isKindOfClass:[AVURLAsset class]]) {
         NSURL *rawURL = ((AVURLAsset *)player.currentItem.asset).URL;
         targetURL = NFBResolveBestMP4URL(rawURL);
-        if (mediaKey.length == 0) {
-            mediaKey = NFBMediaKeyForURL(rawURL);
-        }
+        mediaKey = NFBMediaKeyForURL(rawURL);
     }
 
     if (targetURL) {
@@ -1047,8 +1097,8 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
 
     if (!player) {
         NFBQuickDownloadButton *oldBtn = NFBGetButtonForLayer(playerLayer);
-        if (oldBtn && oldBtn.nfb_player == nil) {
-            oldBtn.hidden = YES;
+        if (oldBtn && (oldBtn.nfb_playerLayer == nil || oldBtn.nfb_playerLayer == playerLayer)) {
+            [oldBtn nfb_resetForReuse];
         }
         return;
     }
@@ -1097,6 +1147,7 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
         [[NFBQuickDownloadManager sharedManager] registerButton:btn];
     }
 
+    btn.nfb_playerLayer = playerLayer;
     btn.nfb_player = player;
     NSString *mediaKey = NFBMediaKeyForPlayer(player);
     btn.nfb_mediaKey = mediaKey;
@@ -1112,6 +1163,21 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
                              [NFBWeakBox boxWithValue:btn],
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+
+// Réinitialisation immédiate des boutons dès qu'une cellule du feed ou des Reels est recyclée
+%hook UITableViewCell
+- (void)prepareForReuse {
+    %orig;
+    NFBResetQuickButtonsInViewHierarchy(self.contentView);
+}
+%end
+
+%hook UICollectionViewCell
+- (void)prepareForReuse {
+    %orig;
+    NFBResetQuickButtonsInViewHierarchy(self.contentView);
+}
+%end
 
 %hook TFSTwitterEntityMedia
 - (id)videoInfo {
@@ -1147,7 +1213,7 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
     NSString *currentKey = NFBMediaKeyForPlayer(player);
     BOOL keyChanged = (currentKey.length > 0 && ![existing.nfb_mediaKey isEqualToString:currentKey]);
 
-    if (!existing || existing.hidden || existing.nfb_player != player || keyChanged) {
+    if (!existing || existing.hidden || existing.nfb_player != player || existing.nfb_playerLayer != self || keyChanged) {
         __weak AVPlayerLayer *weakLayer = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             AVPlayerLayer *strongLayer = weakLayer;
