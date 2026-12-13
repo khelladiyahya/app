@@ -2,7 +2,40 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Photos/Photos.h>
 
-// MARK: - Extraction directe de la meilleure vidéo MP4 depuis un tweet
+// MARK: - Conteneur faible sécurisé (évite les crashs mémoire au recyclage des cellules)
+
+@interface NFBWeakBox : NSObject
+@property (nonatomic, weak) id value;
++ (instancetype)boxWithValue:(id)value;
+@end
+
+@implementation NFBWeakBox
++ (instancetype)boxWithValue:(id)value {
+    NFBWeakBox *box = [self new];
+    box.value = value;
+    return box;
+}
+@end
+
+// MARK: - Cache des variantes MP4 haute qualité + Extraction d'ID stricte
+
+static NSMutableDictionary<NSString *, NSString *> *NFBVideoMP4Cache(void) {
+    static NSMutableDictionary<NSString *, NSString *> *cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cache = [NSMutableDictionary dictionary];
+    });
+    return cache;
+}
+
+static dispatch_queue_t NFBVideoCacheQueue(void) {
+    static dispatch_queue_t queue = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.nfb.videocache", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
 
 static NSString *NFBExtractVideoIDFromURLString(NSString *urlString) {
     if (urlString.length == 0) return nil;
@@ -38,114 +71,90 @@ static NSString *NFBExtractVideoIDFromURLString(NSString *urlString) {
     return nil;
 }
 
+static void NFBCacheVideoInfoVariants(id videoInfo) {
+    if (!videoInfo || ![videoInfo respondsToSelector:@selector(variants)]) return;
+    NSArray *variants = [videoInfo valueForKey:@"variants"];
+    if (![variants isKindOfClass:[NSArray class]] || variants.count == 0) return;
+
+    NSString *bestURL = nil;
+    long long bestBitrate = -1;
+    NSString *videoID = nil;
+
+    for (id variant in variants) {
+        NSString *contentType = [variant respondsToSelector:@selector(contentType)]
+                                    ? [variant valueForKey:@"contentType"]
+                                    : nil;
+        NSString *urlStr = [variant respondsToSelector:@selector(url)]
+                               ? [variant valueForKey:@"url"]
+                               : nil;
+        if (![urlStr isKindOfClass:[NSString class]] || urlStr.length == 0) continue;
+
+        if (!videoID) {
+            videoID = NFBExtractVideoIDFromURLString(urlStr);
+        }
+
+        if ([contentType isKindOfClass:[NSString class]] &&
+            [contentType containsString:@"mp4"]) {
+            long long br = 0;
+            if ([variant respondsToSelector:@selector(bitrate)]) {
+                id brObj = [variant valueForKey:@"bitrate"];
+                if ([brObj respondsToSelector:@selector(longLongValue)]) {
+                    br = [brObj longLongValue];
+                }
+            }
+            if (!bestURL || br >= bestBitrate) {
+                bestBitrate = br;
+                bestURL = urlStr;
+            }
+        }
+    }
+
+    if (bestURL && videoID) {
+        dispatch_async(NFBVideoCacheQueue(), ^{
+            NFBVideoMP4Cache()[videoID] = bestURL;
+        });
+    }
+}
+
+static NSURL *NFBResolveBestMP4URL(NSURL *rawURL) {
+    if (!rawURL) return nil;
+    NSString *rawStr = rawURL.absoluteString;
+    NSString *videoID = NFBExtractVideoIDFromURLString(rawStr);
+
+    if (videoID) {
+        __block NSString *cached = nil;
+        dispatch_sync(NFBVideoCacheQueue(), ^{
+            cached = NFBVideoMP4Cache()[videoID];
+        });
+        if (cached.length > 0) {
+            return [NSURL URLWithString:cached];
+        }
+    }
+
+    NSString *decoded = [rawStr stringByRemovingPercentEncoding] ?: rawStr;
+    if ([decoded hasPrefix:@"http"] && [decoded containsString:@".mp4"]) {
+        return [NSURL URLWithString:decoded] ?: rawURL;
+    }
+    return nil;
+}
+
 static NSString *NFBMediaKeyForURL(NSURL *url) {
     if (!url) return nil;
     return NFBExtractVideoIDFromURLString(url.absoluteString) ?: url.absoluteString;
 }
 
-static id NFBSafeValueForKey(id obj, NSString *key) {
-    if (!obj || key.length == 0) return nil;
-    SEL sel = NSSelectorFromString(key);
-    if (![obj respondsToSelector:sel]) return nil;
-    @try {
-        return [obj valueForKey:key];
-    } @catch (NSException *exception) {
-        return nil;
-    }
-}
-
-static NSURL *NFBBestMP4URLFromMediaEntities(NSArray *mediaEntities, NSString **mediaKeyOut) {
-    if (![mediaEntities isKindOfClass:[NSArray class]] || mediaEntities.count == 0) return nil;
-
-    NSString *bestURL = nil;
-    long long bestBitrate = -1;
-
-    for (id media in mediaEntities) {
-        id videoInfo = NFBSafeValueForKey(media, @"videoInfo");
-        if (!videoInfo) continue;
-
-        NSArray *variants = NFBSafeValueForKey(videoInfo, @"variants");
-        if (![variants isKindOfClass:[NSArray class]] || variants.count == 0) continue;
-
-        for (id variant in variants) {
-            NSString *contentType = NFBSafeValueForKey(variant, @"contentType");
-            NSString *urlStr = NFBSafeValueForKey(variant, @"url");
-            if (![urlStr isKindOfClass:[NSString class]] || urlStr.length == 0) continue;
-
-            if ([contentType isKindOfClass:[NSString class]] &&
-                [contentType containsString:@"mp4"]) {
-                long long br = 0;
-                id brObj = NFBSafeValueForKey(variant, @"bitrate");
-                if ([brObj respondsToSelector:@selector(longLongValue)]) {
-                    br = [brObj longLongValue];
-                }
-                if (!bestURL || br >= bestBitrate) {
-                    bestBitrate = br;
-                    bestURL = urlStr;
-                }
-            }
-        }
-        if (bestURL) break;
-    }
-
-    if (bestURL.length > 0) {
-        NSURL *url = [NSURL URLWithString:bestURL];
-        if (url) {
-            if (mediaKeyOut) *mediaKeyOut = NFBMediaKeyForURL(url);
-            return url;
-        }
+static NSString *NFBMediaKeyForPlayer(AVPlayer *player) {
+    if (player && [player.currentItem.asset isKindOfClass:[AVURLAsset class]]) {
+        NSURL *rawURL = ((AVURLAsset *)player.currentItem.asset).URL;
+        return NFBMediaKeyForURL(rawURL);
     }
     return nil;
 }
 
-static NSArray *NFBMediaEntitiesFromStatusObject(id statusObj) {
-    if (!statusObj) return nil;
-
-    id entities = NFBSafeValueForKey(statusObj, @"entities");
-    NSArray *media = NFBSafeValueForKey(entities, @"media");
-    if ([media isKindOfClass:[NSArray class]] && media.count > 0) {
-        return media;
-    }
-
-    NSArray *directMedia = NFBSafeValueForKey(statusObj, @"mediaEntities");
-    if ([directMedia isKindOfClass:[NSArray class]] && directMedia.count > 0) {
-        return directMedia;
-    }
-
-    id innerStatus = NFBSafeValueForKey(statusObj, @"status");
-    if (innerStatus && innerStatus != statusObj) {
-        NSArray *innerMedia = NFBMediaEntitiesFromStatusObject(innerStatus);
-        if (innerMedia.count > 0) return innerMedia;
-    }
-
-    id represented = NFBSafeValueForKey(statusObj, @"representedStatus");
-    if (represented && represented != statusObj) {
-        NSArray *repMedia = NFBMediaEntitiesFromStatusObject(represented);
-        if (repMedia.count > 0) return repMedia;
-    }
-
-    return nil;
-}
-
-static NSArray *NFBMediaEntitiesFromStatusView(UIView *statusView) {
-    if (!statusView) return nil;
-
-    id viewModel = NFBSafeValueForKey(statusView, @"viewModel");
-    if (viewModel) {
-        NSArray *media = NFBMediaEntitiesFromStatusObject(viewModel);
-        if (media.count > 0) return media;
-    }
-
-    NSArray *direct = NFBMediaEntitiesFromStatusObject(statusView);
-    if (direct.count > 0) return direct;
-
-    return nil;
-}
-
-// MARK: - Bouton 1-clic à la place de Retweet (déclaration)
+// MARK: - Bouton flottant 1-clic (déclaration)
 
 @interface NFBQuickDownloadButton : UIButton
-@property (nonatomic, weak) UIView *nfb_statusView;
+@property (nonatomic, weak) AVPlayerLayer *nfb_playerLayer;
 @property (nonatomic, copy) NSString *nfb_mediaKey;
 - (void)nfb_setDownloadedStyle:(BOOL)downloaded;
 - (void)nfb_resetForReuse;
@@ -154,15 +163,15 @@ static NSArray *NFBMediaEntitiesFromStatusView(UIView *statusView) {
 @implementation NFBQuickDownloadButton
 - (void)nfb_setDownloadedStyle:(BOOL)downloaded {
     UIImageSymbolConfiguration *cfg =
-        [UIImageSymbolConfiguration configurationWithPointSize:13.5
+        [UIImageSymbolConfiguration configurationWithPointSize:15.0
                                                         weight:UIImageSymbolWeightBold];
     if (downloaded) {
-        self.backgroundColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.32 alpha:1.0];
+        self.backgroundColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.32 alpha:0.88];
         self.tintColor = UIColor.whiteColor;
         [self setImage:[UIImage systemImageNamed:@"checkmark" withConfiguration:cfg]
               forState:UIControlStateNormal];
     } else {
-        self.backgroundColor = [UIColor colorWithRed:0.11 green:0.63 blue:0.95 alpha:1.0];
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.58];
         self.tintColor = UIColor.whiteColor;
         [self setImage:[UIImage systemImageNamed:@"arrow.down.to.line" withConfiguration:cfg]
               forState:UIControlStateNormal];
@@ -170,6 +179,7 @@ static NSArray *NFBMediaEntitiesFromStatusView(UIView *statusView) {
 }
 
 - (void)nfb_resetForReuse {
+    self.nfb_playerLayer = nil;
     self.nfb_mediaKey = nil;
     self.hidden = YES;
     [self nfb_setDownloadedStyle:NO];
@@ -963,29 +973,36 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 
 @end
 
-// MARK: - Bouton Retweet transformé en bouton de téléchargement 1-clic (uniquement sur les vidéos)
+// MARK: - Bouton 1-clic sur la vidéo (régulé : lecture en direct + séparation stricte Feed / Plein écran)
 
-static const void *kNFBRetweetDownloadBtnKey = &kNFBRetweetDownloadBtnKey;
+static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
+static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
 
-static UIView *NFBFindStatusViewForActionButton(UIView *actionBtn) {
-    UIView *cur = actionBtn.superview;
+static UIView *NFBFindHostViewForLayer(CALayer *layer) {
+    CALayer *cur = layer;
     while (cur) {
-        if ([cur respondsToSelector:@selector(viewModel)] ||
-            [cur respondsToSelector:@selector(eventHandler)]) {
-            return cur;
+        if ([cur.delegate isKindOfClass:[UIView class]]) {
+            return (UIView *)cur.delegate;
         }
-        if ([cur isKindOfClass:[UITableViewCell class]] ||
-            [cur isKindOfClass:[UICollectionViewCell class]]) {
-            break;
+        cur = cur.superlayer;
+    }
+    return nil;
+}
+
+static UIViewController *NFBFindOwningViewController(UIView *view) {
+    UIResponder *responder = view;
+    while (responder) {
+        if ([responder isKindOfClass:[UIViewController class]]) {
+            return (UIViewController *)responder;
         }
-        cur = cur.superview;
+        responder = responder.nextResponder;
     }
     return nil;
 }
 
 static void NFBResetQuickButtonsInViewHierarchy(UIView *rootView) {
     if (!rootView) return;
-    NFBQuickDownloadButton *directBtn = objc_getAssociatedObject(rootView, kNFBRetweetDownloadBtnKey);
+    NFBQuickDownloadButton *directBtn = objc_getAssociatedObject(rootView, kNFBQuickBtnOnViewKey);
     if (directBtn) {
         [directBtn nfb_resetForReuse];
     }
@@ -998,69 +1015,154 @@ static void NFBResetQuickButtonsInViewHierarchy(UIView *rootView) {
     }
 }
 
-static void NFBHandleRetweetDownloadTap(NFBQuickDownloadButton *sender) {
-    UIView *statusView = sender.nfb_statusView;
-    NSArray *mediaEntities = NFBMediaEntitiesFromStatusView(statusView);
-    NSString *mediaKey = nil;
-    NSURL *bestURL = NFBBestMP4URLFromMediaEntities(mediaEntities, &mediaKey);
+static UIView *NFBFindFixedTargetView(UIView *hostView, BOOL *isFullscreenOut) {
+    if (!hostView || !hostView.window) return nil;
+    CGSize screenSize = hostView.window.bounds.size;
+    CGRect frameInWindow = [hostView convertRect:hostView.bounds toView:hostView.window];
 
-    if (bestURL) {
-        [[NFBQuickDownloadManager sharedManager] enqueueDownloadWithURL:bestURL mediaKey:mediaKey];
+    // Vérifier si la vidéo est dans une cellule du feed (UITableViewCell)
+    BOOL insideFeedTableCell = NO;
+    UIView *cur = hostView;
+    while (cur) {
+        if ([cur isKindOfClass:[UITableViewCell class]]) {
+            insideFeedTableCell = YES;
+            break;
+        }
+        cur = cur.superview;
+    }
+
+    // 1. Plein écran / Reels (hors UITableViewCell de feed et largeur écran complète)
+    if (!insideFeedTableCell && frameInWindow.size.width >= screenSize.width - 8.0) {
+        if (isFullscreenOut) *isFullscreenOut = YES;
+        UIViewController *vc = NFBFindOwningViewController(hostView);
+        if (vc && vc.view && vc.view.window) {
+            return vc.view;
+        }
+        return hostView.superview ?: hostView;
+    }
+
+    // 2. Mode Feed : cadre arrondi externe dans la cellule (JAMAIS sur vc.view)
+    if (isFullscreenOut) *isFullscreenOut = NO;
+    UIView *bestCard = nil;
+    cur = hostView;
+    while (cur &&
+           ![cur isKindOfClass:[UITableViewCell class]] &&
+           ![cur isKindOfClass:[UICollectionViewCell class]]) {
+        CGSize sz = cur.bounds.size;
+        BOOL isClippedCard = (cur.clipsToBounds || cur.layer.masksToBounds || cur.layer.cornerRadius >= 6.0);
+        if (isClippedCard &&
+            sz.width >= 80.0 && sz.height >= 80.0 &&
+            sz.width <= screenSize.width &&
+            sz.height < screenSize.height * 0.85) {
+            bestCard = cur;
+        }
+        cur = cur.superview;
+    }
+
+    return bestCard ?: hostView;
+}
+
+static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender) {
+    // Lecture EN DIRECT du flux actif dans le lecteur de CE cadre (jamais d'ancienne URL en cache)
+    AVPlayerLayer *layer = sender.nfb_playerLayer;
+    AVPlayer *livePlayer = (layer && layer.superlayer) ? layer.player : nil;
+
+    if (!livePlayer || ![livePlayer.currentItem.asset isKindOfClass:[AVURLAsset class]]) {
+        UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+        [gen notificationOccurred:UINotificationFeedbackTypeError];
+        return;
+    }
+
+    NSURL *rawURL = ((AVURLAsset *)livePlayer.currentItem.asset).URL;
+    NSURL *targetURL = NFBResolveBestMP4URL(rawURL);
+    NSString *mediaKey = NFBMediaKeyForURL(rawURL);
+
+    if (targetURL) {
+        sender.nfb_mediaKey = mediaKey;
+        [[NFBQuickDownloadManager sharedManager] enqueueDownloadWithURL:targetURL mediaKey:mediaKey];
     } else {
         UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
         [gen notificationOccurred:UINotificationFeedbackTypeError];
     }
 }
 
-static void NFBUpdateDownloadButtonOnRetweet(UIView *retweetButton) {
-    if (!retweetButton || !retweetButton.window) return;
-    UIView *statusView = NFBFindStatusViewForActionButton(retweetButton);
-    if (!statusView) return;
+static NFBQuickDownloadButton *NFBGetButtonForLayer(AVPlayerLayer *playerLayer) {
+    NFBWeakBox *box = objc_getAssociatedObject(playerLayer, kNFBQuickBtnOnLayerKey);
+    if ([box isKindOfClass:[NFBWeakBox class]] && [box.value isKindOfClass:[NFBQuickDownloadButton class]]) {
+        return (NFBQuickDownloadButton *)box.value;
+    }
+    return nil;
+}
 
-    NSArray *mediaEntities = NFBMediaEntitiesFromStatusView(statusView);
-    NSString *mediaKey = nil;
-    NSURL *bestURL = NFBBestMP4URLFromMediaEntities(mediaEntities, &mediaKey);
+static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AVPlayer *player) {
+    if (!playerLayer) return;
 
-    NFBQuickDownloadButton *btn = objc_getAssociatedObject(retweetButton, kNFBRetweetDownloadBtnKey);
-
-    if (!bestURL) {
-        if (btn) {
-            [btn nfb_resetForReuse];
+    if (!player) {
+        NFBQuickDownloadButton *oldBtn = NFBGetButtonForLayer(playerLayer);
+        if (oldBtn && (oldBtn.nfb_playerLayer == nil || oldBtn.nfb_playerLayer == playerLayer)) {
+            [oldBtn nfb_resetForReuse];
         }
         return;
     }
 
+    UIView *hostView = NFBFindHostViewForLayer(playerLayer);
+    if (!hostView || !hostView.window ||
+        hostView.bounds.size.width < 80.0 || hostView.bounds.size.height < 80.0) {
+        return;
+    }
+
+    BOOL isFullscreen = NO;
+    UIView *targetView = NFBFindFixedTargetView(hostView, &isFullscreen);
+    if (!targetView || !targetView.window) return;
+
+    NFBQuickDownloadButton *btn = objc_getAssociatedObject(targetView, kNFBQuickBtnOnViewKey);
     if (!btn) {
         btn = [NFBQuickDownloadButton buttonWithType:UIButtonTypeSystem];
         btn.translatesAutoresizingMaskIntoConstraints = NO;
-        btn.layer.cornerRadius = 14.0;
+        btn.layer.cornerRadius = 18.0;
         btn.clipsToBounds = YES;
-        btn.layer.zPosition = 9999;
+        btn.layer.zPosition = 99999;
 
         [btn addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
-            NFBHandleRetweetDownloadTap((NFBQuickDownloadButton *)action.sender);
+            NFBHandleQuickDownloadTap((NFBQuickDownloadButton *)action.sender);
         }] forControlEvents:UIControlEventTouchUpInside];
 
-        retweetButton.clipsToBounds = NO;
-        [retweetButton addSubview:btn];
+        [targetView addSubview:btn];
+
+        NSLayoutYAxisAnchor *topAnchor = isFullscreen
+                                             ? targetView.safeAreaLayoutGuide.topAnchor
+                                             : targetView.topAnchor;
+        NSLayoutXAxisAnchor *trailingAnchor = isFullscreen
+                                                  ? targetView.safeAreaLayoutGuide.trailingAnchor
+                                                  : targetView.trailingAnchor;
+        CGFloat topConstant = isFullscreen ? 56.0 : 10.0;
+        CGFloat trailingConstant = isFullscreen ? -14.0 : -10.0;
 
         [NSLayoutConstraint activateConstraints:@[
-            [btn.widthAnchor constraintEqualToConstant:28.0],
-            [btn.heightAnchor constraintEqualToConstant:28.0],
-            [btn.centerXAnchor constraintEqualToAnchor:retweetButton.centerXAnchor],
-            [btn.centerYAnchor constraintEqualToAnchor:retweetButton.centerYAnchor]
+            [btn.widthAnchor constraintEqualToConstant:36.0],
+            [btn.heightAnchor constraintEqualToConstant:36.0],
+            [btn.topAnchor constraintEqualToAnchor:topAnchor constant:topConstant],
+            [btn.trailingAnchor constraintEqualToAnchor:trailingAnchor constant:trailingConstant]
         ]];
 
-        objc_setAssociatedObject(retweetButton, kNFBRetweetDownloadBtnKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(targetView, kNFBQuickBtnOnViewKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [[NFBQuickDownloadManager sharedManager] registerButton:btn];
     }
 
-    btn.nfb_statusView = statusView;
+    btn.nfb_playerLayer = playerLayer;
+    NSString *mediaKey = NFBMediaKeyForPlayer(player);
     btn.nfb_mediaKey = mediaKey;
-    BOOL alreadySaved = [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
+    BOOL alreadySaved = (mediaKey.length > 0) &&
+                        [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
     [btn nfb_setDownloadedStyle:alreadySaved];
+
     btn.hidden = NO;
-    [retweetButton bringSubviewToFront:btn];
+    if (btn.superview == targetView) {
+        [targetView bringSubviewToFront:btn];
+    }
+    objc_setAssociatedObject(playerLayer, kNFBQuickBtnOnLayerKey,
+                             [NFBWeakBox boxWithValue:btn],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 %hook UITableViewCell
@@ -1077,17 +1179,49 @@ static void NFBUpdateDownloadButtonOnRetweet(UIView *retweetButton) {
 }
 %end
 
-%hook TTAStatusInlineRetweetButton
-- (void)layoutSubviews {
+%hook TFSTwitterEntityMedia
+- (id)videoInfo {
+    id info = %orig;
+    if (info) {
+        NFBCacheVideoInfoVariants(info);
+    }
+    return info;
+}
+%end
+
+%hook AVPlayerLayer
+- (void)setPlayer:(AVPlayer *)player {
     %orig;
     if (![BHTSettings boolForKey:@"download_videos"]) return;
-    __weak UIView *weakSelf = self;
+    __weak AVPlayerLayer *weakLayer = self;
+    __weak AVPlayer *weakPlayer = player;
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIView *strongSelf = weakSelf;
-        if (strongSelf && strongSelf.window) {
-            NFBUpdateDownloadButtonOnRetweet(strongSelf);
+        AVPlayerLayer *strongLayer = weakLayer;
+        if (strongLayer) {
+            NFBAttachOrUpdateButtonForPlayerLayer(strongLayer, weakPlayer);
         }
     });
+}
+
+- (void)layoutSublayers {
+    %orig;
+    if (![BHTSettings boolForKey:@"download_videos"]) return;
+    AVPlayer *player = self.player;
+    if (!player || self.bounds.size.width < 80.0 || self.bounds.size.height < 80.0) return;
+
+    NFBQuickDownloadButton *existing = NFBGetButtonForLayer(self);
+    NSString *currentKey = NFBMediaKeyForPlayer(player);
+    BOOL keyChanged = (currentKey.length > 0 && ![existing.nfb_mediaKey isEqualToString:currentKey]);
+
+    if (!existing || existing.hidden || existing.nfb_playerLayer != self || keyChanged) {
+        __weak AVPlayerLayer *weakLayer = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AVPlayerLayer *strongLayer = weakLayer;
+            if (strongLayer && strongLayer.player) {
+                NFBAttachOrUpdateButtonForPlayerLayer(strongLayer, strongLayer.player);
+            }
+        });
+    }
 }
 %end
 
@@ -1218,5 +1352,57 @@ static void NFBUpdateDownloadButtonOnRetweet(UIView *retweetButton) {
         }
     }
     return %orig;
+}
+%end
+
+// MARK: - Tweet video download (menu ... -> Plus)
+
+%hook UIViewController
+- (NSArray*)_t1_actionItemsForStatus:(__unsafe_unretained id)status
+                             account:(__unsafe_unretained id)account
+                     shareableEntity:(__unsafe_unretained id)shareableEntity
+                           entityURL:(__unsafe_unretained id)entityURL
+                              source:(__unsafe_unretained id)source
+                             options:(NSUInteger)options
+                     scribeComponent:(__unsafe_unretained id)scribeComponent
+                           doneBlock:(__unsafe_unretained id)doneBlock {
+    NSArray* origItems = %orig;
+
+    if (![BHTSettings boolForKey:@"download_videos"] ||
+        ![status respondsToSelector:@selector(entities)]) {
+        return origItems;
+    }
+
+    NSArray* mediaEntities = [[status entities] media];
+    BOOL hasVideo = NO;
+    for (TFSTwitterEntityMedia* media in mediaEntities) {
+        if ([media isKindOfClass:%c(TFSTwitterEntityMedia)] &&
+            (media.mediaType == 2 || media.mediaType == 3)) {
+            hasVideo = YES;
+            break;
+        }
+    }
+    if (!hasVideo) {
+        return origItems;
+    }
+
+    static char downloaderKey;
+    DownloadInlineButton* downloader = objc_getAssociatedObject(self, &downloaderKey);
+    if (!downloader) {
+        downloader = [%c(DownloadInlineButton) new];
+        objc_setAssociatedObject(self, &downloaderKey, downloader, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    TFNActionItem* downloadItem = [%c(TFNActionItem)
+        actionItemWithTitle:[[BHTBundle sharedBundle] localizedStringForKey:@"DOWNLOAD_VIDEOS_TITLE"]
+                  imageName:@"arrow_down_circle_stroke"
+                     action:^{
+                         [downloader presentDownloadOptionsForMediaEntities:mediaEntities];
+                     }];
+
+    NSMutableArray* newItems = origItems ? [origItems mutableCopy] : [NSMutableArray array];
+    NSUInteger insertIndex = newItems.count > 0 ? newItems.count - 1 : 0;
+    [newItems insertObject:downloadItem atIndex:insertIndex];
+    return newItems;
 }
 %end
