@@ -611,7 +611,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
         scroll.alwaysBounceVertical = NO;
         [pill addSubview:scroll];
 
-        // Rond détaché à droite (Historique & Contrôle)
         UIButton *circle = [UIButton buttonWithType:UIButtonTypeSystem];
         circle.frame = [self circleFrameForPillFrame:targetFrame];
         circle.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.96];
@@ -705,7 +704,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
         row.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
         row.layer.cornerRadius = 11.0;
 
-        // Petite miniature de la vidéo en cours
         UIImageView *thumbView = [[UIImageView alloc] initWithFrame:CGRectMake(6, 5, 32, 32)];
         thumbView.layer.cornerRadius = 7.0;
         thumbView.clipsToBounds = YES;
@@ -805,7 +803,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
     card.clipsToBounds = YES;
     [backdrop addSubview:card];
 
-    // En-tête du panneau
     UILabel *headerTitle = [[UILabel alloc] initWithFrame:CGRectMake(16, 14, cardW - 64, 24)];
     headerTitle.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
     headerTitle.textColor = UIColor.whiteColor;
@@ -821,7 +818,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
     [closeBtn addTarget:self action:@selector(handleClosePanelTap) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:closeBtn];
 
-    // Option Auto-Like + Signet (avec délai naturel anti-spam)
     UIView *engageBox = [[UIView alloc] initWithFrame:CGRectMake(14, 50, cardW - 28, 50)];
     engageBox.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
     engageBox.layer.cornerRadius = 14.0;
@@ -899,7 +895,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
     CGFloat w = self.panelScrollView.bounds.size.width;
     CGFloat y = 4.0;
 
-    // 1. Section En cours / En pause
     if (self.entries.count > 0) {
         UILabel *secLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, y, w - 130, 20)];
         secLbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
@@ -965,7 +960,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
             dLbl.text = entry.isPaused ? [NSString stringWithFormat:@"En pause • %@", sizeStr] : sizeStr;
             [row addSubview:dLbl];
 
-            // Bouton Pause / Reprendre individuel
             UIButton *prBtn = [UIButton buttonWithType:UIButtonTypeSystem];
             prBtn.frame = CGRectMake(row.bounds.size.width - 74, 15, 30, 30);
             prBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
@@ -983,7 +977,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
             }] forControlEvents:UIControlEventTouchUpInside];
             [row addSubview:prBtn];
 
-            // Bouton Annuler
             UIButton *cBtn = [UIButton buttonWithType:UIButtonTypeSystem];
             cBtn.frame = CGRectMake(row.bounds.size.width - 38, 15, 30, 30);
             cBtn.backgroundColor = [UIColor colorWithRed:0.9 green:0.25 blue:0.25 alpha:0.22];
@@ -1002,7 +995,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
         y += 8.0;
     }
 
-    // 2. Section Historique des vidéos enregistrées
     UILabel *histLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, y, w - 32, 20)];
     histLbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
     histLbl.textColor = [UIColor systemGreenColor];
@@ -1501,7 +1493,6 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
         return;
     }
 
-    // Générer la vraie miniature depuis le MP4 téléchargé
     UIImage *generatedThumb = nil;
     AVURLAsset *asset = [AVURLAsset assetWithURL:destURL];
     AVAssetImageGenerator *imgGen = [[AVAssetImageGenerator alloc] initWithAsset:asset];
@@ -1537,7 +1528,7 @@ static const long long kNFBLargeFileWarningBytes = 500LL * 1024LL * 1024LL; // 5
 
 @end
 
-// MARK: - Helpers : Auto-Like + Signet naturel, capture miniature, détection Plein écran
+// MARK: - Helpers : Auto-Like + Signet naturel, capture miniature, détection stricte Plein écran / Reels
 
 static NSString *const kNFBFullscreenBtnXKey = @"NFBFullscreenBtnCenterX_v1";
 static NSString *const kNFBFullscreenBtnYKey = @"NFBFullscreenBtnCenterY_v1";
@@ -1558,18 +1549,32 @@ static BOOL NFBIsFullscreenPlayerLayer(AVPlayerLayer *playerLayer) {
     UIView *hostView = NFBFindHostViewForLayer(playerLayer);
     if (!hostView || !hostView.window) return NO;
 
+    BOOL inTableCell = NO;
+    BOOL inCollectionCell = NO;
     UIView *cur = hostView;
     while (cur) {
         if ([cur isKindOfClass:[UITableViewCell class]]) {
-            return NO;
+            inTableCell = YES;
+            break;
+        }
+        if ([cur isKindOfClass:[UICollectionViewCell class]]) {
+            inCollectionCell = YES;
         }
         cur = cur.superview;
     }
+    if (inTableCell) return NO; // Toujours l'accueil (Feed)
 
     CGSize screenSize = hostView.window.bounds.size;
     CGRect frameInWindow = [hostView convertRect:hostView.bounds toView:hostView.window];
-    return (frameInWindow.size.width >= screenSize.width - 8.0) &&
-           (frameInWindow.size.height >= 120.0);
+    BOOL fullWidth = (frameInWindow.size.width >= screenSize.width - 8.0);
+    BOOL fullHeight = (frameInWindow.size.height >= screenSize.height * 0.72);
+
+    // En mode TikTok/Reels (UICollectionViewCell), la vidéo occupe quasi toute la hauteur
+    if (inCollectionCell) {
+        return fullWidth && fullHeight;
+    }
+    // En mode plein écran classique (hors cellule), exige toute la largeur et une vraie hauteur
+    return fullWidth && (frameInWindow.size.height >= 200.0);
 }
 
 static UIImage *NFBCaptureSnapshotForView(UIView *view) {
@@ -1609,7 +1614,6 @@ static void NFBTriggerAutoEngageFromHostView(UIView *hostView) {
     }
     __weak UIView *weakContainer = container ?: hostView.window;
 
-    // Délai naturel aléatoire : Like entre 0.8s et 1.5s, Signet entre 2.0s et 3.2s
     double likeDelay = 0.8 + ((double)arc4random_uniform(70) / 100.0);
     double bookmarkDelay = likeDelay + 1.2 + ((double)arc4random_uniform(100) / 100.0);
 
@@ -1634,7 +1638,7 @@ static void NFBTriggerAutoEngageFromHostView(UIView *hostView) {
     });
 }
 
-// MARK: - Bouton unique déplaçable au doigt pour le mode Plein écran / Reels (verrouillé au clic)
+// MARK: - Bouton unique déplaçable au doigt (STRICTEMENT mode Plein écran / Reels)
 
 @interface NFBFullscreenDownloadOverlay : NSObject
 @property (nonatomic, strong) NSHashTable<AVPlayerLayer *> *fullscreenLayers;
@@ -1712,7 +1716,7 @@ static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender, BOOL isFul
 - (void)startPollingIfNeeded {
     if (self.pollTimer) return;
     __weak typeof(self) weakSelf = self;
-    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.30
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
                                                      repeats:YES
                                                        block:^(NSTimer *timer) {
         [weakSelf refreshNow];
@@ -1807,12 +1811,12 @@ static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender, BOOL isFul
     for (AVPlayerLayer *layer in [self.fullscreenLayers allObjects]) {
         if (!NFBIsFullscreenPlayerLayer(layer)) continue;
         AVPlayer *player = layer.player;
-        if (!player || !player.currentItem) continue;
+        if (!player || ![player.currentItem.asset isKindOfClass:[AVURLAsset class]]) continue;
 
         UIView *hostView = NFBFindHostViewForLayer(layer);
         CGRect rect = [hostView convertRect:hostView.bounds toView:window];
         CGRect visible = CGRectIntersection(rect, screenBounds);
-        if (CGRectIsNull(visible) || visible.size.width < 100.0 || visible.size.height < 100.0) {
+        if (CGRectIsNull(visible) || visible.size.width < 120.0 || visible.size.height < 120.0) {
             continue;
         }
 
@@ -1840,20 +1844,22 @@ static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender, BOOL isFul
     }
 
     AVPlayerLayer *activeLayer = [self resolveBestVisibleFullscreenLayer];
-    if (!activeLayer) {
+    NSString *mediaKey = activeLayer ? NFBMediaKeyForPlayer(activeLayer.player) : nil;
+
+    if (!activeLayer || mediaKey.length == 0) {
         self.floatingButton.hidden = YES;
         self.floatingButton.nfb_playerLayer = nil;
         self.floatingButton.nfb_mediaKey = nil;
-        [self stopPolling];
+        if (!activeLayer) {
+            [self stopPolling];
+        }
         return;
     }
 
     [self ensureFloatingButtonInWindow:window];
     self.floatingButton.nfb_playerLayer = activeLayer;
-    NSString *mediaKey = NFBMediaKeyForPlayer(activeLayer.player);
     self.floatingButton.nfb_mediaKey = mediaKey;
-    BOOL alreadySaved = (mediaKey.length > 0) &&
-                        [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
+    BOOL alreadySaved = [[NFBQuickDownloadManager sharedManager] isAlreadyDownloadedKey:mediaKey];
     [self.floatingButton nfb_setDownloadedStyle:alreadySaved];
     self.floatingButton.hidden = NO;
     [window bringSubviewToFront:self.floatingButton];
@@ -1861,7 +1867,7 @@ static void NFBHandleQuickDownloadTap(NFBQuickDownloadButton *sender, BOOL isFul
 
 @end
 
-// MARK: - Bouton 1-clic sur l'accueil (Feed uniquement)
+// MARK: - Bouton 1-clic sur l'accueil (verrouillé au premier plan sur chaque vidéo)
 
 static const void *kNFBQuickBtnOnViewKey = &kNFBQuickBtnOnViewKey;
 static const void *kNFBQuickBtnOnLayerKey = &kNFBQuickBtnOnLayerKey;
@@ -1973,6 +1979,8 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
     [btn nfb_setDownloadedStyle:alreadySaved];
 
     btn.hidden = NO;
+    btn.alpha = 1.0;
+    btn.layer.zPosition = 99999;
     if (btn.superview == targetView) {
         [targetView bringSubviewToFront:btn];
     }
@@ -2048,6 +2056,11 @@ static void NFBAttachOrUpdateButtonForPlayerLayer(AVPlayerLayer *playerLayer, AV
                 NFBAttachOrUpdateButtonForPlayerLayer(strongLayer, strongLayer.player);
             }
         });
+    } else if (existing.superview) {
+        // Maintient toujours le bouton au-dessus des contrôles de lecture sur l'accueil
+        existing.hidden = NO;
+        existing.layer.zPosition = 99999;
+        [existing.superview bringSubviewToFront:existing];
     }
 }
 %end
