@@ -4,7 +4,7 @@
 static const NSInteger kNFBFeedDownloadButtonTag = 904201;
 static const NSInteger kNFBImmersiveDownloadButtonTag = 904202;
 
-#pragma mark - Safe Selector & Ivar Helpers (Zero Unrecognized Selector Crash)
+#pragma mark - Safe Selector & Video Resolution (Zero Global State)
 
 static id NFBSafeObject(id obj, SEL sel) {
     if (!obj || !sel || ![obj respondsToSelector:sel]) {
@@ -111,12 +111,10 @@ static TFSTwitterEntityMedia* NFBVideoEntityFromStatusLike(id obj) {
 static TFSTwitterEntityMedia* NFBResolveVideoEntityForView(UIView* targetView) {
     if (!targetView) return nil;
 
-    // 1. Direct inlineMediaInfos on MultiMediaView
     NSArray* infos = NFBSafeObject(targetView, @selector(inlineMediaInfos));
     TFSTwitterEntityMedia* found = NFBFirstVideoEntityFromArray(infos);
     if (found) return found;
 
-    // 2. Walk up superview chain to the enclosing tweet view / cell ONLY
     UIView* cursor = targetView;
     for (int depth = 0; cursor && depth < 14; depth++) {
         id vm = NFBSafeObject(cursor, @selector(viewModel))
@@ -136,24 +134,30 @@ static TFSTwitterEntityMedia* NFBResolveVideoEntityForView(UIView* targetView) {
             if (found) return found;
         }
 
-        if ([cursor isKindOfClass:[UITableViewCell class]] ||
+        if ([cursor isKindOfClass:objc_getClass("T1StandardStatusView")] ||
+            [cursor isKindOfClass:[UITableViewCell class]] ||
             [cursor isKindOfClass:[UICollectionViewCell class]]) {
-            // Also check subviews of this cell for inlineActionsView (holds viewModel)
             __block TFSTwitterEntityMedia* cellFound = nil;
             EnumerateSubviewsRecursively(cursor, ^(UIView* sub) {
                 if (cellFound) return;
-                id svm = NFBSafeObject(sub, @selector(viewModel));
-                if (svm) {
-                    cellFound = NFBVideoEntityFromStatusLike(svm);
+                NSArray* subInfos = NFBSafeObject(sub, @selector(inlineMediaInfos));
+                cellFound = NFBFirstVideoEntityFromArray(subInfos);
+                if (!cellFound) {
+                    id svm = NFBSafeObject(sub, @selector(viewModel));
+                    if (svm) {
+                        cellFound = NFBVideoEntityFromStatusLike(svm);
+                    }
                 }
             });
             if (cellFound) return cellFound;
-            break;
+            if ([cursor isKindOfClass:[UITableViewCell class]] ||
+                [cursor isKindOfClass:[UICollectionViewCell class]]) {
+                break;
+            }
         }
         cursor = cursor.superview;
     }
 
-    // 3. Check responder chain for Immersive view controller / card viewModel
     UIResponder* responder = targetView.nextResponder;
     for (int depth = 0; responder && depth < 10; depth++) {
         if ([responder isKindOfClass:[UIViewController class]]) {
@@ -171,15 +175,45 @@ static TFSTwitterEntityMedia* NFBResolveVideoEntityForView(UIView* targetView) {
     return nil;
 }
 
+static UIView* NFBFindVideoHostSubview(UIView* statusView) {
+    __block UIView* bestHost = nil;
+    __block CGFloat bestArea = 0.0;
+    Class multiMediaClass = objc_getClass("_TtC21TweetMediaAttachments14MultiMediaView");
+
+    EnumerateSubviewsRecursively(statusView, ^(UIView* sub) {
+        if (sub == statusView || sub.hidden || sub.alpha < 0.05) return;
+        CGSize sz = sub.bounds.size;
+        if (sz.width < 120.0 || sz.height < 90.0) return;
+
+        NSString* cls = NSStringFromClass([sub class]);
+        BOOL isMediaHost =
+            (multiMediaClass && [sub isKindOfClass:multiMediaClass]) ||
+            [cls containsString:@"TAVPlayerView"] ||
+            [cls containsString:@"PlayerView"] ||
+            [cls containsString:@"InlineMediaView"] ||
+            [cls containsString:@"VideoView"] ||
+            [cls containsString:@"MediaView"];
+
+        if (isMediaHost) {
+            CGFloat area = sz.width * sz.height;
+            if (area > bestArea) {
+                bestArea = area;
+                bestHost = sub;
+            }
+        }
+    });
+    return bestHost;
+}
+
 static UIButton* NFBMakeDownloadButton(NSInteger tag, CGFloat size) {
     UIButton* btn = [UIButton buttonWithType:UIButtonTypeSystem];
     btn.tag = tag;
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    btn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.65];
+    btn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.68];
     btn.tintColor = [UIColor whiteColor];
     btn.layer.cornerRadius = size * 0.5;
     btn.layer.borderWidth = 0.5;
-    btn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
+    btn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
     UIImageSymbolConfiguration* symCfg =
         [UIImageSymbolConfiguration configurationWithPointSize:(size * 0.44)
                                                         weight:UIImageSymbolWeightSemibold];
@@ -188,18 +222,19 @@ static UIButton* NFBMakeDownloadButton(NSInteger tag, CGFloat size) {
     return btn;
 }
 
-#pragma mark - 1. Home Feed / Tweet Details Video Button (Top-Right, Auto Layout, Zero Duplicates)
+#pragma mark - 1. Home Feed / Profile / Search Video Button (Top-Right of Video, Zero Duplicates)
 
-%hook _TtC21TweetMediaAttachments14MultiMediaView
+%hook T1StandardStatusView
 
 - (void)layoutSubviews {
     %orig;
 
+    // Never show feed button inside TikTok-style ImmersiveCardView
     UIView* parentCheck = self.superview;
     Class immersiveClass = %c(_TtC14T1TwitterSwift17ImmersiveCardView);
     while (parentCheck) {
         if (immersiveClass && [parentCheck isKindOfClass:immersiveClass]) {
-            UIButton* existing = [self viewWithTag:kNFBFeedDownloadButtonTag];
+            UIView* existing = [self viewWithTag:kNFBFeedDownloadButtonTag];
             existing.hidden = YES;
             return;
         }
@@ -207,33 +242,39 @@ static UIButton* NFBMakeDownloadButton(NSInteger tag, CGFloat size) {
     }
 
     TFSTwitterEntityMedia* videoEntity = NFBResolveVideoEntityForView(self);
-    UIButton* btn = [self viewWithTag:kNFBFeedDownloadButtonTag];
+    UIView* host = videoEntity ? NFBFindVideoHostSubview(self) : nil;
+    UIButton* existingBtn = (UIButton*)[self viewWithTag:kNFBFeedDownloadButtonTag];
 
-    if (!videoEntity || self.bounds.size.width < 80.0 || self.bounds.size.height < 80.0) {
-        btn.hidden = YES;
+    if (!videoEntity || !host) {
+        existingBtn.hidden = YES;
         return;
     }
 
-    if (!btn) {
-        btn = NFBMakeDownloadButton(kNFBFeedDownloadButtonTag, 36.0);
-        [btn addTarget:self
-                action:@selector(nfb_quickFeedDownloadTapped:)
-      forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:btn];
+    if (existingBtn && existingBtn.superview != host) {
+        [existingBtn removeFromSuperview];
+        existingBtn = nil;
+    }
+
+    if (!existingBtn) {
+        existingBtn = NFBMakeDownloadButton(kNFBFeedDownloadButtonTag, 36.0);
+        [existingBtn addTarget:self
+                        action:@selector(nfb_quickStatusVideoDownloadTapped:)
+              forControlEvents:UIControlEventTouchUpInside];
+        [host addSubview:existingBtn];
         [NSLayoutConstraint activateConstraints:@[
-            [btn.topAnchor constraintEqualToAnchor:self.topAnchor constant:10.0],
-            [btn.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10.0],
-            [btn.widthAnchor constraintEqualToConstant:36.0],
-            [btn.heightAnchor constraintEqualToConstant:36.0],
+            [existingBtn.topAnchor constraintEqualToAnchor:host.topAnchor constant:10.0],
+            [existingBtn.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-10.0],
+            [existingBtn.widthAnchor constraintEqualToConstant:36.0],
+            [existingBtn.heightAnchor constraintEqualToConstant:36.0],
         ]];
     }
 
-    btn.hidden = NO;
-    [self bringSubviewToFront:btn];
+    existingBtn.hidden = NO;
+    [host bringSubviewToFront:existingBtn];
 }
 
 %new
-- (void)nfb_quickFeedDownloadTapped:(UIButton*)sender {
+- (void)nfb_quickStatusVideoDownloadTapped:(UIButton*)sender {
     [UIView animateWithDuration:0.12 animations:^{
         sender.transform = CGAffineTransformMakeScale(0.86, 0.86);
     } completion:^(BOOL finished) {
