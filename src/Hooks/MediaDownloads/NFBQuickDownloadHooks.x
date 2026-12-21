@@ -4,44 +4,64 @@
 static const NSInteger kNFBFeedDownloadButtonTag = 904201;
 static const NSInteger kNFBImmersiveDownloadButtonTag = 904202;
 
-#pragma mark - Best MP4 & Thumbnail Extraction (Zero Global State)
+#pragma mark - Safe Selector & Ivar Helpers (Zero Unrecognized Selector Crash)
 
-static NSURL* NFBBestMP4URLFromEntity(TFSTwitterEntityMedia* media) {
-    if (!media || !media.videoInfo || media.videoInfo.variants.count == 0) {
+static id NFBSafeObject(id obj, SEL sel) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) {
         return nil;
     }
-    NSURL* bestURL = nil;
-    NSInteger bestPixels = -1;
-    for (TFSTwitterEntityMediaVideoVariant* variant in media.videoInfo.variants) {
-        NSURL* url = variant.url.length ? [NSURL URLWithString:variant.url] : nil;
-        if (!url || ![variant.contentType isEqualToString:@"video/mp4"]) {
-            continue;
-        }
-        NSArray<NSString*>* dims =
-            [[BHTManager getVideoQuality:url.absoluteString] componentsSeparatedByString:@"x"];
-        NSInteger pixels = (dims.count == 2) ? (dims[0].integerValue * dims[1].integerValue) : 0;
-        if (pixels > bestPixels) {
-            bestPixels = pixels;
-            bestURL = url;
-        }
+    @try {
+        return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+    } @catch (NSException* e) {
+        return nil;
     }
-    return bestURL;
+}
+
+static NSURL* NFBBestMP4URLFromEntity(TFSTwitterEntityMedia* media) {
+    if (!media) return nil;
+    @try {
+        TFSTwitterEntityMediaVideoInfo* videoInfo = NFBSafeObject(media, @selector(videoInfo));
+        NSArray* variants = NFBSafeObject(videoInfo, @selector(variants));
+        if (![variants isKindOfClass:[NSArray class]] || variants.count == 0) {
+            return nil;
+        }
+        NSURL* bestURL = nil;
+        NSInteger bestPixels = -1;
+        for (TFSTwitterEntityMediaVideoVariant* variant in variants) {
+            NSString* urlStr = NFBSafeObject(variant, @selector(url));
+            NSString* contentType = NFBSafeObject(variant, @selector(contentType));
+            NSURL* url = urlStr.length ? [NSURL URLWithString:urlStr] : nil;
+            if (!url || ![contentType isEqualToString:@"video/mp4"]) {
+                continue;
+            }
+            NSArray<NSString*>* dims =
+                [[BHTManager getVideoQuality:url.absoluteString] componentsSeparatedByString:@"x"];
+            NSInteger pixels = (dims.count == 2) ? (dims[0].integerValue * dims[1].integerValue) : 0;
+            if (pixels > bestPixels) {
+                bestPixels = pixels;
+                bestURL = url;
+            }
+        }
+        return bestURL;
+    } @catch (NSException* e) {
+        return nil;
+    }
 }
 
 static TFSTwitterEntityMedia* NFBFirstVideoEntityFromArray(NSArray* items) {
     if (![items isKindOfClass:[NSArray class]]) return nil;
+    Class mediaClass = objc_getClass("TFSTwitterEntityMedia");
     for (id obj in items) {
         TFSTwitterEntityMedia* media = nil;
-        if ([obj isKindOfClass:objc_getClass("TFSTwitterEntityMedia")]) {
+        if (mediaClass && [obj isKindOfClass:mediaClass]) {
             media = (TFSTwitterEntityMedia*)obj;
-        } else if ([obj respondsToSelector:@selector(mediaEntity)]) {
-            id candidate = ObjectForSelector(obj, @selector(mediaEntity));
-            if ([candidate isKindOfClass:objc_getClass("TFSTwitterEntityMedia")]) {
+        } else {
+            id candidate = NFBSafeObject(obj, @selector(mediaEntity));
+            if (mediaClass && [candidate isKindOfClass:mediaClass]) {
                 media = (TFSTwitterEntityMedia*)candidate;
             }
         }
-        if (media && (media.mediaType == 3 || media.mediaType == 2) &&
-            NFBBestMP4URLFromEntity(media) != nil) {
+        if (media && NFBBestMP4URLFromEntity(media) != nil) {
             return media;
         }
     }
@@ -51,34 +71,35 @@ static TFSTwitterEntityMedia* NFBFirstVideoEntityFromArray(NSArray* items) {
 static TFSTwitterEntityMedia* NFBVideoEntityFromStatusLike(id obj) {
     if (!obj) return nil;
 
-    if ([obj isKindOfClass:objc_getClass("TFSTwitterEntityMedia")]) {
-        return NFBFirstVideoEntityFromArray(@[obj]);
+    Class mediaClass = objc_getClass("TFSTwitterEntityMedia");
+    if (mediaClass && [obj isKindOfClass:mediaClass]) {
+        return NFBBestMP4URLFromEntity((TFSTwitterEntityMedia*)obj) ? (TFSTwitterEntityMedia*)obj : nil;
     }
 
-    id entities = ObjectForSelector(obj, @selector(entities));
+    id entities = NFBSafeObject(obj, @selector(entities));
     if (entities) {
-        id mediaArr = ObjectForSelector(entities, @selector(media));
+        id mediaArr = NFBSafeObject(entities, @selector(media));
         TFSTwitterEntityMedia* found = NFBFirstVideoEntityFromArray(mediaArr);
         if (found) return found;
     }
 
-    id mediaEntities = ObjectForSelector(obj, @selector(mediaEntities));
+    id mediaEntities = NFBSafeObject(obj, @selector(mediaEntities));
     TFSTwitterEntityMedia* found = NFBFirstVideoEntityFromArray(mediaEntities);
     if (found) return found;
 
-    id primaryInfo = ObjectForSelector(obj, @selector(primaryMediaInfo));
+    id primaryInfo = NFBSafeObject(obj, @selector(primaryMediaInfo));
     if (primaryInfo) {
         found = NFBFirstVideoEntityFromArray(@[primaryInfo]);
         if (found) return found;
     }
 
-    id status = ObjectForSelector(obj, @selector(status));
+    id status = NFBSafeObject(obj, @selector(status));
     if (status && status != obj) {
         found = NFBVideoEntityFromStatusLike(status);
         if (found) return found;
     }
 
-    id statusVM = ObjectForSelector(obj, @selector(statusViewModel));
+    id statusVM = NFBSafeObject(obj, @selector(statusViewModel));
     if (statusVM && statusVM != obj) {
         found = NFBVideoEntityFromStatusLike(statusVM);
         if (found) return found;
@@ -90,53 +111,59 @@ static TFSTwitterEntityMedia* NFBVideoEntityFromStatusLike(id obj) {
 static TFSTwitterEntityMedia* NFBResolveVideoEntityForView(UIView* targetView) {
     if (!targetView) return nil;
 
-    if ([targetView respondsToSelector:@selector(inlineMediaInfos)]) {
-        NSArray* infos = ObjectForSelector(targetView, @selector(inlineMediaInfos));
-        TFSTwitterEntityMedia* found = NFBFirstVideoEntityFromArray(infos);
-        if (found) return found;
-    }
+    // 1. Direct inlineMediaInfos on MultiMediaView
+    NSArray* infos = NFBSafeObject(targetView, @selector(inlineMediaInfos));
+    TFSTwitterEntityMedia* found = NFBFirstVideoEntityFromArray(infos);
+    if (found) return found;
 
+    // 2. Walk up superview chain to the enclosing tweet view / cell ONLY
     UIView* cursor = targetView;
     for (int depth = 0; cursor && depth < 14; depth++) {
-        id vm = ObjectForSelector(cursor, @selector(viewModel));
+        id vm = NFBSafeObject(cursor, @selector(viewModel))
+            ?: NFBSafeObject(cursor, @selector(statusViewModel))
+            ?: NFBSafeObject(cursor, @selector(status))
+            ?: objectIvar(cursor, "viewModel")
+            ?: objectIvar(cursor, "statusViewModel");
         if (vm) {
-            TFSTwitterEntityMedia* found = NFBVideoEntityFromStatusLike(vm);
+            found = NFBVideoEntityFromStatusLike(vm);
             if (found) return found;
         }
-        id statusVM = ObjectForSelector(cursor, @selector(statusViewModel));
-        if (statusVM) {
-            TFSTwitterEntityMedia* found = NFBVideoEntityFromStatusLike(statusVM);
+
+        UIView* actionsView = NFBSafeObject(cursor, @selector(visibleInlineActionsView));
+        if (actionsView) {
+            id avm = NFBSafeObject(actionsView, @selector(viewModel));
+            found = NFBVideoEntityFromStatusLike(avm);
             if (found) return found;
         }
-        id status = ObjectForSelector(cursor, @selector(status));
-        if (status) {
-            TFSTwitterEntityMedia* found = NFBVideoEntityFromStatusLike(status);
-            if (found) return found;
-        }
-        if ([cursor respondsToSelector:@selector(visibleInlineActionsView)]) {
-            UIView* actionsView = ObjectForSelector(cursor, @selector(visibleInlineActionsView));
-            id avm = ObjectForSelector(actionsView, @selector(viewModel));
-            if (avm) {
-                TFSTwitterEntityMedia* found = NFBVideoEntityFromStatusLike(avm);
-                if (found) return found;
-            }
-        }
+
         if ([cursor isKindOfClass:[UITableViewCell class]] ||
             [cursor isKindOfClass:[UICollectionViewCell class]]) {
+            // Also check subviews of this cell for inlineActionsView (holds viewModel)
+            __block TFSTwitterEntityMedia* cellFound = nil;
+            EnumerateSubviewsRecursively(cursor, ^(UIView* sub) {
+                if (cellFound) return;
+                id svm = NFBSafeObject(sub, @selector(viewModel));
+                if (svm) {
+                    cellFound = NFBVideoEntityFromStatusLike(svm);
+                }
+            });
+            if (cellFound) return cellFound;
             break;
         }
         cursor = cursor.superview;
     }
 
+    // 3. Check responder chain for Immersive view controller / card viewModel
     UIResponder* responder = targetView.nextResponder;
-    for (int depth = 0; responder && depth < 8; depth++) {
+    for (int depth = 0; responder && depth < 10; depth++) {
         if ([responder isKindOfClass:[UIViewController class]]) {
-            id vm = ObjectForSelector(responder, @selector(viewModel))
-                ?: ObjectForSelector(responder, @selector(statusViewModel))
-                ?: ObjectForSelector(responder, @selector(currentStatusViewModel));
-            TFSTwitterEntityMedia* found = NFBVideoEntityFromStatusLike(vm);
+            id vm = NFBSafeObject(responder, @selector(viewModel))
+                ?: NFBSafeObject(responder, @selector(statusViewModel))
+                ?: NFBSafeObject(responder, @selector(currentStatusViewModel))
+                ?: NFBSafeObject(responder, @selector(currentCardViewModel))
+                ?: objectIvar(responder, "viewModel");
+            found = NFBVideoEntityFromStatusLike(vm);
             if (found) return found;
-            break;
         }
         responder = responder.nextResponder;
     }
@@ -219,7 +246,8 @@ static UIButton* NFBMakeDownloadButton(NSInteger tag, CGFloat size) {
     NSURL* mp4URL = NFBBestMP4URLFromEntity(media);
     if (!mp4URL) return;
 
-    NSURL* thumbURL = media.mediaURL.length ? [NSURL URLWithString:media.mediaURL] : nil;
+    NSString* thumbStr = NFBSafeObject(media, @selector(mediaURL));
+    NSURL* thumbURL = thumbStr.length ? [NSURL URLWithString:thumbStr] : nil;
     [[NFBQuickDownloadManager sharedManager] enqueueDownloadWithVideoURL:mp4URL
                                                             thumbnailURL:thumbURL];
 }
@@ -263,18 +291,24 @@ static UIButton* NFBMakeDownloadButton(NSInteger tag, CGFloat size) {
 
     TFSTwitterEntityMedia* media = NFBResolveVideoEntityForView(self);
     NSURL* mp4URL = NFBBestMP4URLFromEntity(media);
-    NSURL* thumbURL = media.mediaURL.length ? [NSURL URLWithString:media.mediaURL] : nil;
+    NSString* thumbStr = NFBSafeObject(media, @selector(mediaURL));
+    NSURL* thumbURL = thumbStr.length ? [NSURL URLWithString:thumbStr] : nil;
 
     if (!mp4URL) {
         __block TFSTwitterEntityMedia* childMedia = nil;
         EnumerateSubviewsRecursively(self, ^(UIView* sub) {
-            if (!childMedia && [sub respondsToSelector:@selector(inlineMediaInfos)]) {
-                childMedia = NFBFirstVideoEntityFromArray(ObjectForSelector(sub, @selector(inlineMediaInfos)));
+            if (childMedia) return;
+            NSArray* infos = NFBSafeObject(sub, @selector(inlineMediaInfos));
+            childMedia = NFBFirstVideoEntityFromArray(infos);
+            if (!childMedia) {
+                id svm = NFBSafeObject(sub, @selector(viewModel));
+                childMedia = NFBVideoEntityFromStatusLike(svm);
             }
         });
         if (childMedia) {
             mp4URL = NFBBestMP4URLFromEntity(childMedia);
-            thumbURL = childMedia.mediaURL.length ? [NSURL URLWithString:childMedia.mediaURL] : nil;
+            NSString* cThumb = NFBSafeObject(childMedia, @selector(mediaURL));
+            thumbURL = cThumb.length ? [NSURL URLWithString:cThumb] : nil;
         }
     }
 
