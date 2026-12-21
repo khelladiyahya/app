@@ -368,7 +368,7 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             PHAssetCollection* album = canManageAlbum ? [self fetchOrCreateAlbumNamed:@"X Downloads"] : nil;
             [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-                PHAssetCreationRequest* req = [PHAssetCreationRequest forAsset];
+                PHAssetCreationRequest* req = [PHAssetCreationRequest creationRequestForAsset];
                 [req addResourceWithType:PHAssetResourceTypeVideo fileURL:fileURL options:nil];
                 if (album && req.placeholderForCreatedAsset) {
                     PHAssetCollectionChangeRequest* albumReq =
@@ -577,7 +577,7 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
     [NSLayoutConstraint activateConstraints:@[
         [self.containerView.topAnchor constraintEqualToAnchor:window.topAnchor constant:topOffset],
         [self.containerView.centerXAnchor constraintEqualToAnchor:window.centerXAnchor],
-        [self.containerView.widthAnchor constraintEqualToConstant:MIN(window.bounds.width - 28.0, 326.0)],
+        [self.containerView.widthAnchor constraintEqualToConstant:MIN(window.bounds.size.width - 28.0, 326.0)],
     ]];
 }
 
