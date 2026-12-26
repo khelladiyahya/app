@@ -18,6 +18,7 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
 @property (nonatomic, assign) int64_t bytesWritten;
 @property (nonatomic, assign) int64_t totalBytesExpected;
 @property (nonatomic, assign) NFBDownloadState state;
+@property (nonatomic, assign) BOOL autoPausedBySystem;
 @property (nonatomic, strong, nullable) NSData* resumeData;
 @property (nonatomic, strong, nullable) NSURLSessionDownloadTask* task;
 @end
@@ -137,6 +138,7 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
 @property (nonatomic, assign) double smoothedBytesPerSec;
 @property (nonatomic, assign) CFTimeInterval lastUIUpdateTime;
 @property (nonatomic, strong, nullable) NSTimer* autoHideTimer;
+@property (nonatomic, assign) UIBackgroundTaskIdentifier bgTaskId;
 @end
 
 @implementation NFBQuickDownloadManager
@@ -155,13 +157,25 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
     if (self) {
         _items = [NSMutableArray array];
 
-        NSURLSessionConfiguration* config = [NSURLSessionConfiguration defaultSessionConfiguration];
+        _bgTaskId = UIBackgroundTaskInvalid;
+        NSURLSessionConfiguration* config =
+            [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:@"com.nfb.quickdownloads.bg"];
+        if (!config) {
+            config = [NSURLSessionConfiguration defaultSessionConfiguration];
+        }
+        config.discretionary = NO;
+        config.sessionSendsLaunchEvents = YES;
         config.HTTPMaximumConnectionsPerHost = 4;
         config.timeoutIntervalForRequest = 30.0;
-        config.timeoutIntervalForResource = 600.0;
+        config.timeoutIntervalForResource = 3600.0;
         _downloadSession = [NSURLSession sessionWithConfiguration:config
                                                          delegate:self
                                                     delegateQueue:[NSOperationQueue mainQueue]];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleAppDidBecomeActive)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
 
         _byteFormatter = [[NSByteCountFormatter alloc] init];
         _byteFormatter.allowedUnits = NSByteCountFormatterUseKB | NSByteCountFormatterUseMB | NSByteCountFormatterUseGB;
@@ -203,7 +217,10 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
         }
 
         NSURLSessionDownloadTask* task = [self.downloadSession downloadTaskWithURL:videoURL];
+        task.taskDescription = item.identifier;
         item.task = task;
+        item.autoPausedBySystem = NO;
+        [self ensureBackgroundTaskRunning];
         [task resume];
 
         [self.autoHideTimer invalidate];
@@ -262,7 +279,10 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
             item.bytesWritten = 0;
             newTask = [self.downloadSession downloadTaskWithURL:item.videoURL];
         }
+        newTask.taskDescription = item.identifier;
         item.task = newTask;
+        item.autoPausedBySystem = NO;
+        [self ensureBackgroundTaskRunning];
         [newTask resume];
         [self refreshUIForced:YES];
     }
@@ -270,9 +290,44 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
 
 #pragma mark - NSURLSessionDownloadDelegate
 
+- (void)ensureBackgroundTaskRunning {
+    if (self.bgTaskId != UIBackgroundTaskInvalid) return;
+    __weak typeof(self) weakSelf = self;
+    self.bgTaskId = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"NFBQuickDownloads"
+                                                                 expirationHandler:^{
+        [weakSelf endBackgroundTaskIfNeededForce:YES];
+    }];
+}
+
+- (void)endBackgroundTaskIfNeededForce:(BOOL)force {
+    if (self.bgTaskId == UIBackgroundTaskInvalid) return;
+    if (!force) {
+        for (NFBDownloadItem* item in self.items) {
+            if (item.state == NFBDownloadStateDownloading || item.state == NFBDownloadStateSaving) {
+                return;
+            }
+        }
+    }
+    UIBackgroundTaskIdentifier tid = self.bgTaskId;
+    self.bgTaskId = UIBackgroundTaskInvalid;
+    [[UIApplication sharedApplication] endBackgroundTask:tid];
+}
+
+- (void)handleAppDidBecomeActive {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NFBDownloadItem* item in self.items) {
+            if (item.state == NFBDownloadStatePaused && item.autoPausedBySystem) {
+                [self togglePauseForItem:item];
+            }
+        }
+        [self refreshUIForced:YES];
+    });
+}
+
 - (nullable NFBDownloadItem*)itemForTask:(NSURLSessionTask*)task {
     for (NFBDownloadItem* item in self.items) {
-        if (item.task == task) {
+        if (item.task == task ||
+            (task.taskDescription.length > 0 && [item.identifier isEqualToString:task.taskDescription])) {
             return item;
         }
     }
@@ -336,10 +391,12 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
     if (resumeData.length > 0) {
         item.resumeData = resumeData;
         item.state = NFBDownloadStatePaused;
+        item.autoPausedBySystem = YES;
     } else {
         item.state = NFBDownloadStateFailed;
     }
     item.task = nil;
+    [self endBackgroundTaskIfNeededForce:NO];
     [self refreshUIForced:YES];
 }
 
@@ -379,6 +436,7 @@ typedef NS_ENUM(NSInteger, NFBDownloadState) {
                 [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     item.state = success ? NFBDownloadStateCompleted : NFBDownloadStateFailed;
+                    [self endBackgroundTaskIfNeededForce:NO];
                     [self refreshUIForced:YES];
                 });
             }];
